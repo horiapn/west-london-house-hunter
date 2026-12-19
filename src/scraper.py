@@ -152,6 +152,47 @@ def _extract_json_object(text: str, marker: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _unflatten_devalue(flat: List[Any], idx: Any, depth: int = 0) -> Any:
+    """Decode Rightmove's flattened devalue array (window.__PAGE_MODEL.data)."""
+    if depth > 25 or not isinstance(idx, int):
+        return idx
+    if idx < 0 or idx >= len(flat):
+        return None
+    val = flat[idx]
+    if isinstance(val, dict):
+        return {k: _unflatten_devalue(flat, v, depth + 1) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_unflatten_devalue(flat, v, depth + 1) for v in val]
+    return val
+
+
+def _extract_rightmove_model(html: str) -> Optional[Dict[str, Any]]:
+    # 2026+ format: window.__PAGE_MODEL = {"data": "[...]"}
+    raw_new = _extract_json_object(html, "window.__PAGE_MODEL =") or _extract_json_object(
+        html, "window.__PAGE_MODEL="
+    )
+    if raw_new:
+        if "propertyData" in raw_new:
+            return raw_new
+        if isinstance(raw_new.get("data"), str):
+            try:
+                flat = json.loads(raw_new["data"])
+                if isinstance(flat, list) and flat:
+                    decoded = _unflatten_devalue(flat, 0)
+                    if isinstance(decoded, dict) and "propertyData" in decoded:
+                        return decoded
+            except Exception as exc:
+                logger.debug("Rightmove __PAGE_MODEL devalue decode failed: %s", exc)
+
+    # Legacy format: window.PAGE_MODEL = {...}
+    raw_old = _extract_json_object(html, "window.PAGE_MODEL =") or _extract_json_object(
+        html, "window.PAGE_MODEL="
+    )
+    if raw_old and "propertyData" in raw_old:
+        return raw_old
+    return None
+
+
 class ListingScraper:
     HEADERS = {
         "User-Agent": (
@@ -185,7 +226,7 @@ class ListingScraper:
         return self._parse_generic(final_url, portal, html)
 
     def _parse_rightmove(self, url: str, html: str) -> Optional[Listing]:
-        model = _extract_json_object(html, "window.PAGE_MODEL =")
+        model = _extract_rightmove_model(html)
         if not model or "propertyData" not in model:
             return None
         pd = model["propertyData"]

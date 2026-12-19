@@ -12,7 +12,7 @@ from .models import Listing, VisionAssessment
 
 logger = logging.getLogger(__name__)
 
-VISION_SYSTEM_PROMPT = """You are a brutally honest, eagle-eyed London rental property inspector helping 4 housemates (2 Imperial College postgrads + 2 young professionals) evaluate 4- or 5-bedroom houses in West London.
+VISION_SYSTEM_PROMPT = """You are a brutally honest, eagle-eyed London rental property inspector helping 4 housemates evaluate 4- or 5-bedroom houses in West London.
 
 Inspect ALL provided listing photos, floorplans, and listing text carefully. Do NOT fall for estate agent marketing fluff or HDR photo brightening tricks.
 
