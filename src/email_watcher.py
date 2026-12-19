@@ -5,13 +5,23 @@ import email
 import imaplib
 import logging
 import re
+from dataclasses import dataclass
 from email.message import Message
 from typing import List, Set, Tuple
+
+from bs4 import BeautifulSoup
 
 from .config import Settings
 from .storage import Storage
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class AlertItem:
+    url: str
+    email_subject: str = ""
+    email_snippet: str = ""
 
 LISTING_URL_PATTERNS = [
     re.compile(r"https?://(?:www\.)?rightmove\.co\.uk/properties/\d+[^\s\"'<>]*", re.IGNORECASE),
@@ -61,11 +71,11 @@ class EmailAlertWatcher:
     def is_configured(self) -> bool:
         return bool(self.settings.gmail_address and self.settings.gmail_app_password)
 
-    def _poll_sync(self) -> List[Tuple[str, List[str]]]:
+    def _poll_sync(self) -> List[Tuple[str, List[AlertItem]]]:
         if not self.is_configured():
             return []
 
-        results: List[Tuple[str, List[str]]] = []
+        results: List[Tuple[str, List[AlertItem]]] = []
         mail = imaplib.IMAP4_SSL("imap.gmail.com", 993)
         try:
             mail.login(self.settings.gmail_address, self.settings.gmail_app_password)
@@ -86,13 +96,19 @@ class EmailAlertWatcher:
 
                 msg = email.message_from_bytes(msg_data[0][1])
                 sender = (msg.get("From") or "").lower()
-                subject = (msg.get("Subject") or "").lower()
+                raw_subject = str(msg.get("Subject") or "")
+                subject = raw_subject.lower()
                 body = _extract_email_body(msg)
 
                 if any(p in sender or p in subject for p in PORTAL_SENDERS) or extract_listing_urls_from_text(body):
                     urls = extract_listing_urls_from_text(body)
                     if urls:
-                        results.append((uid, urls))
+                        plain_text = BeautifulSoup(body, "html.parser").get_text(" ", strip=True)[:1200]
+                        items = [
+                            AlertItem(url=u, email_subject=raw_subject[:180], email_snippet=plain_text)
+                            for u in urls
+                        ]
+                        results.append((uid, items))
                 self.storage.mark_email_processed(uid)
         finally:
             try:
@@ -101,18 +117,21 @@ class EmailAlertWatcher:
                 pass
         return results
 
-    async def poll_new_urls(self) -> List[str]:
+    async def poll_new_alerts(self) -> List[AlertItem]:
         try:
             batches = await asyncio.to_thread(self._poll_sync)
         except Exception as exc:
             logger.error("IMAP poll error: %s", exc)
             return []
 
-        all_urls: List[str] = []
+        all_items: List[AlertItem] = []
         seen: Set[str] = set()
-        for _, urls in batches:
-            for u in urls:
-                if u not in seen:
-                    seen.add(u)
-                    all_urls.append(u)
-        return all_urls
+        for _, items in batches:
+            for it in items:
+                if it.url not in seen:
+                    seen.add(it.url)
+                    all_items.append(it)
+        return all_items
+
+    async def poll_new_urls(self) -> List[str]:
+        return [it.url for it in await self.poll_new_alerts()]

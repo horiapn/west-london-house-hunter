@@ -18,6 +18,7 @@ from .config import Settings
 from .models import ProcessedListing
 from .outreach import execute_outreach
 from .pipeline import ListingPipeline
+from .scraper import PortalBlockedError, detect_portal, is_single_listing_url
 from .sheets_sync import SheetsSync
 from .storage import Storage
 
@@ -245,6 +246,35 @@ class HouseHunterBot:
             f"This chat's `TELEGRAM_CHAT_ID` is:\n`{cid}`", parse_mode=ParseMode.MARKDOWN
         )
 
+    async def send_manual_portal_alert(
+        self, url: str, portal: str, subject: str = "", snippet: str = "", chat_id: Optional[str] = None
+    ) -> None:
+        """Forward blocked-portal email alerts (e.g. OpenRent/Zoopla) so no listing is ever lost."""
+        if not self.app:
+            return
+        target_chat = chat_id or self.settings.telegram_chat_id
+        if not target_chat:
+            return
+        from .scraper import parse_rent_pcm
+
+        rent = parse_rent_pcm(f"{subject} {snippet}")
+        rent_str = f"£{rent:,}/mo" if rent else "Rent in link"
+        title_str = subject or f"New {portal.title()} listing"
+        msg = (
+            f"👀 <b>New {_esc(portal.title())} Alert (Quick Manual Check)</b>\n"
+            f"📌 {_esc(title_str)}\n"
+            f"💷 {rent_str}\n"
+            f"ℹ️ <i>{_esc(portal.title())} uses browser Human Verification, so the bot can't auto-score its photos — "
+            f"tap the link to inspect (or paste its Rightmove link with /check for full AI scoring).</i>\n"
+            f"🔗 <a href=\"{html.escape(url, quote=True)}\">Open {_esc(portal.title())} Listing</a>"
+        )
+        await self.app.bot.send_message(
+            chat_id=target_chat,
+            text=msg,
+            parse_mode=ParseMode.HTML,
+            disable_web_page_preview=False,
+        )
+
     async def cmd_check(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not context.args:
             await update.message.reply_text("Usage: `/check https://www.rightmove.co.uk/properties/...`", parse_mode=ParseMode.MARKDOWN)
@@ -258,6 +288,13 @@ class HouseHunterBot:
                 return
             await status_msg.delete()
             await self.send_listing_alert(item, chat_id=str(update.effective_chat.id))
+        except PortalBlockedError as exc:
+            await status_msg.edit_text(
+                f"⚠️ <b>{_esc(exc.portal.title())} blocked automated access</b> (Human Verification / HTTP {exc.status_code}).\n\n"
+                f"Rightmove &amp; OnTheMarket work 100% automatically — and most OpenRent properties are also cross-posted on Rightmove! "
+                f"Try pasting the Rightmove link for this house with <code>/check</code> for full AI photo scoring.",
+                parse_mode=ParseMode.HTML,
+            )
         except Exception as exc:
             logger.exception("/check failed")
             await status_msg.edit_text(f"❌ Error checking listing: {exc}")
@@ -267,11 +304,16 @@ class HouseHunterBot:
 
         if not context.args:
             await update.message.reply_text(
-                "Usage: `/scan <Rightmove/OpenRent/Zoopla search results URL> [limit]`",
+                "Usage: `/scan <Rightmove or OnTheMarket search results URL> [limit]`",
                 parse_mode=ParseMode.MARKDOWN,
             )
             return
         search_url = context.args[0].strip()
+        # If a user runs /scan on a single property link, handle it smoothly as /check!
+        if is_single_listing_url(search_url):
+            await self.cmd_check(update, context)
+            return
+
         limit = 20
         if len(context.args) >= 2 and context.args[1].isdigit():
             limit = max(1, min(40, int(context.args[1])))
@@ -282,7 +324,7 @@ class HouseHunterBot:
             urls = await self.pipeline.scraper.fetch_search_listing_urls(search_url, max_listings=limit)
             if not urls:
                 await status_msg.edit_text(
-                    "⚠️ Couldn't find any listing links on that page (the portal may have blocked automated access or the URL isn't a search results page)."
+                    "⚠️ Couldn't find any listing links on that page — make sure it's a Rightmove or OnTheMarket search results URL."
                 )
                 return
 
@@ -314,6 +356,13 @@ class HouseHunterBot:
                 f"📋 60–74 Backup (logged to Sheet / digest): <b>{digests}</b>\n"
                 f"⏭️ <60 Skipped (logged to Sheet): <b>{skipped}</b>\n"
                 f"♻️ Already seen/duplicates: <b>{already_seen}</b>",
+                parse_mode=ParseMode.HTML,
+            )
+        except PortalBlockedError as exc:
+            await status_msg.edit_text(
+                f"⚠️ <b>{_esc(exc.portal.title())} uses browser Human Verification</b> (HTTP {exc.status_code}), so bulk <code>/scan</code> isn't supported on {_esc(exc.portal.title())}.\n\n"
+                f"✅ Use <code>/scan</code> with <b>Rightmove</b> or <b>OnTheMarket</b> search URLs (which cover ~90% of West London listings, including most OpenRent properties!).\n"
+                f"📬 Any new {_esc(exc.portal.title())} email alerts will still be forwarded straight to this chat automatically.",
                 parse_mode=ParseMode.HTML,
             )
         except Exception as exc:

@@ -10,6 +10,7 @@ from aiohttp import web
 from .config import load_settings
 from .email_watcher import EmailAlertWatcher
 from .pipeline import ListingPipeline
+from .scraper import PortalBlockedError
 from .sheets_sync import SheetsSync
 from .storage import Storage
 from .telegram_bot import HouseHunterBot
@@ -52,14 +53,22 @@ async def email_poll_loop(
     logger.info("Starting IMAP alert watcher (polling every %ds)", interval_seconds)
     while not stop_event.is_set():
         try:
-            urls = await watcher.poll_new_urls()
-            for url in urls:
+            alerts = await watcher.poll_new_alerts()
+            for alert in alerts:
                 try:
-                    item = await pipeline.process_url(url)
+                    item = await pipeline.process_url(alert.url)
                     if item and (item.score.tier_action == "instant_alert" or item.price_drop_from):
                         await bot.send_listing_alert(item)
+                except PortalBlockedError as exc:
+                    logger.info("Portal blocked (%s) — forwarding email alert manually: %s", exc.portal, alert.url)
+                    await bot.send_manual_portal_alert(
+                        url=alert.url,
+                        portal=exc.portal,
+                        subject=alert.email_subject,
+                        snippet=alert.email_snippet,
+                    )
                 except Exception as exc:
-                    logger.exception("Failed processing URL %s: %s", url, exc)
+                    logger.exception("Failed processing URL %s: %s", alert.url, exc)
         except Exception as exc:
             logger.exception("Email poll loop error: %s", exc)
 

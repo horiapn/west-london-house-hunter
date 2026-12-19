@@ -193,6 +193,32 @@ def _extract_rightmove_model(html: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+class PortalBlockedError(Exception):
+    """Raised when a portal responds with a human-verification / anti-bot gate (never bypassed)."""
+
+    def __init__(self, portal: str, status_code: int, url: str) -> None:
+        self.portal = portal
+        self.status_code = status_code
+        self.url = url
+        super().__init__(f"{portal} returned HTTP {status_code} (anti-bot / human verification gate)")
+
+
+def is_bot_challenge(status_code: int, html: str) -> bool:
+    if status_code in (403, 405, 429):
+        return True
+    head = (html or "")[:3000].lower()
+    return any(
+        marker in head
+        for marker in (
+            "<title>human verification</title>",
+            "just a moment...",
+            "cf-challenge",
+            "verify you are human",
+            "captcha",
+        )
+    )
+
+
 class ListingScraper:
     HEADERS = {
         "User-Agent": (
@@ -209,6 +235,9 @@ class ListingScraper:
             final_url = str(resp.url)
             portal = detect_portal(final_url)
             html = resp.text
+
+        if is_bot_challenge(resp.status_code, html):
+            raise PortalBlockedError(portal, resp.status_code, final_url)
 
         if portal == "rightmove":
             parsed = self._parse_rightmove(final_url, html)
@@ -465,7 +494,19 @@ class ListingScraper:
             resp = await client.get(search_url)
             final_url = str(resp.url)
             html = resp.text
+        if is_bot_challenge(resp.status_code, html):
+            raise PortalBlockedError(detect_portal(final_url), resp.status_code, final_url)
         return extract_search_result_urls(final_url, html, max_listings=max_listings)
+
+
+def is_single_listing_url(url: str) -> bool:
+    u = (url or "").lower()
+    return bool(
+        re.search(r"rightmove\.co\.uk/properties/\d+", u)
+        or re.search(r"openrent\.co\.uk/property-to-rent/.+/\d+", u)
+        or re.search(r"zoopla\.co\.uk/to-rent/details/\d+", u)
+        or re.search(r"onthemarket\.com/details/\d+", u)
+    )
 
 
 def extract_search_result_urls(search_url: str, html: str, max_listings: int = 25) -> List[str]:
