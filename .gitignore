@@ -8,3 +8,4 @@ data/
 service_account.json
 .pytest_cache/
 .DS_Store
+codebase_review_bundle.txt

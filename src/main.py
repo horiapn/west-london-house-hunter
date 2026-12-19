@@ -60,13 +60,14 @@ async def email_poll_loop(
                     if item and (item.score.tier_action == "instant_alert" or item.price_drop_from):
                         await bot.send_listing_alert(item)
                 except PortalBlockedError as exc:
-                    logger.info("Portal blocked (%s) — forwarding email alert manually: %s", exc.portal, alert.url)
-                    await bot.send_manual_portal_alert(
+                    logger.info("Portal blocked (%s) — enriching from email metadata: %s", exc.portal, alert.url)
+                    manual_item = await pipeline.process_blocked_email_alert(
                         url=alert.url,
-                        portal=exc.portal,
                         subject=alert.email_subject,
                         snippet=alert.email_snippet,
                     )
+                    if manual_item:
+                        await bot.send_manual_portal_alert(manual_item)
                 except Exception as exc:
                     logger.exception("Failed processing URL %s: %s", alert.url, exc)
         except Exception as exc:

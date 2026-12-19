@@ -6,7 +6,7 @@ from src.config import Settings
 from src.email_watcher import extract_listing_urls_from_text
 from src.models import CommuteInfo, EnrichmentData, Listing, VisionAssessment
 from src.scoring import compute_effective_monthly_cost, score_listing
-from src.scraper import extract_search_result_urls, parse_rent_pcm, parse_uk_date
+from src.scraper import extract_search_result_urls, listing_from_email_alert, parse_rent_pcm, parse_uk_date
 
 
 def _settings() -> Settings:
@@ -211,3 +211,13 @@ def test_parsers_helpers():
     or_html = '<a href="/property-to-rent/london/4-bed-house-w6/2233445">House</a>'
     or_urls = extract_search_result_urls("https://www.openrent.co.uk/properties-to-rent/london", or_html)
     assert or_urls == ["https://www.openrent.co.uk/property-to-rent/london/4-bed-house-w6/2233445"]
+
+    stub = listing_from_email_alert(
+        "https://www.openrent.co.uk/property-to-rent/london/4-bed-flat-devonport-road-w12/3071288",
+        subject="New 4 bed flat on Devonport Road, W12 — £3,850 pcm",
+        snippet="Available 20 Feb 2027, unfurnished, ensuite.",
+    )
+    assert stub.bedrooms == 4
+    assert stub.monthly_rent == 3850
+    assert stub.postcode == "W12"
+    assert stub.furnished_status == "unfurnished"

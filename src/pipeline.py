@@ -5,9 +5,9 @@ from typing import Dict, Optional
 
 from .config import Settings
 from .enrichment import Enricher
-from .models import ProcessedListing
-from .scoring import score_listing
-from .scraper import ListingScraper
+from .models import ProcessedListing, ScoreBreakdown, VisionAssessment
+from .scoring import compute_effective_monthly_cost, score_listing
+from .scraper import ListingScraper, listing_from_email_alert
 from .sheets_sync import SheetsSync
 from .storage import Storage, compute_fingerprint
 from .vision_llm import VisionReviewer
@@ -149,4 +149,51 @@ class ListingPipeline:
             score.total_score,
             score.tier_action,
         )
+        return item
+
+    async def process_blocked_email_alert(
+        self, url: str, subject: str = "", snippet: str = ""
+    ) -> Optional[ProcessedListing]:
+        """Enrich a blocked-portal (OpenRent/Zoopla) email alert using email text + TfL/postcodes.io only."""
+        if self.storage.is_url_seen(url):
+            return None
+
+        listing = listing_from_email_alert(url, subject=subject, snippet=snippet)
+        fp = compute_fingerprint(listing)
+        enrichment = await self.enricher.enrich(listing)
+        eff_cost = compute_effective_monthly_cost(listing, enrichment)
+
+        vision = VisionAssessment(
+            honest_take=(
+                f"{listing.portal.title()} requires browser Human Verification, so photos weren't reviewed automatically. "
+                f"Tap the link to inspect photos — cost and TfL commutes above were estimated from the email alert."
+            ),
+            ask_agent_questions=[],
+            model_used="email-metadata-only",
+        )
+        score = ScoreBreakdown(
+            total_score=0,
+            light_and_living_pts=0.0,
+            station_and_commute_pts=0.0,
+            specs_and_appliances_pts=0.0,
+            kitchen_condition_layout_pts=0.0,
+            price_value_pts=0.0,
+            move_in_pts=0.0,
+            street_quietness_pts=0.0,
+            penalties=0.0,
+            effective_monthly_cost=eff_cost,
+            tier_action="manual_check",
+            summary_flags=["👀 Manual photo check needed"],
+        )
+        item = ProcessedListing(
+            fingerprint=fp,
+            listing=listing,
+            enrichment=enrichment,
+            vision=vision,
+            score=score,
+            status="manual_check",
+        )
+        payload = serialize_processed(item)
+        self.storage.save_processed_listing(item, payload)
+        await self.sheets.upsert(item, self.storage.get_votes(fp))
         return item

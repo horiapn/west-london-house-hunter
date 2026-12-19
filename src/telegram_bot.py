@@ -247,33 +247,55 @@ class HouseHunterBot:
         )
 
     async def send_manual_portal_alert(
-        self, url: str, portal: str, subject: str = "", snippet: str = "", chat_id: Optional[str] = None
+        self, item: ProcessedListing, chat_id: Optional[str] = None
     ) -> None:
-        """Forward blocked-portal email alerts (e.g. OpenRent/Zoopla) so no listing is ever lost."""
+        """Forward enriched OpenRent/Zoopla email alerts with cost, TfL commutes & vote buttons."""
         if not self.app:
             return
         target_chat = chat_id or self.settings.telegram_chat_id
         if not target_chat:
             return
-        from .scraper import parse_rent_pcm
 
-        rent = parse_rent_pcm(f"{subject} {snippet}")
-        rent_str = f"£{rent:,}/mo" if rent else "Rent in link"
-        title_str = subject or f"New {portal.title()} listing"
-        msg = (
-            f"👀 <b>New {_esc(portal.title())} Alert (Quick Manual Check)</b>\n"
-            f"📌 {_esc(title_str)}\n"
-            f"💷 {rent_str}\n"
-            f"ℹ️ <i>{_esc(portal.title())} uses browser Human Verification, so the bot can't auto-score its photos — "
-            f"tap the link to inspect (or paste its Rightmove link with /check for full AI scoring).</i>\n"
-            f"🔗 <a href=\"{html.escape(url, quote=True)}\">Open {_esc(portal.title())} Listing</a>"
+        l = item.listing
+        e = item.enrichment
+        s = item.score
+        rent_str = f"£{l.monthly_rent:,}/mo" if l.monthly_rent else "Rent in link"
+        eff_str = f" (~£{s.effective_monthly_cost:,}/mo eff. incl. bills)" if s.effective_monthly_cost else ""
+        walk_str = (
+            f"~{e.walk_to_hub_minutes:.0f}m walk to {_esc(e.nearest_hub_name)}"
+            if e.nearest_hub_name and e.walk_to_hub_minutes is not None
+            else _esc(e.borough or l.postcode or "West London")
         )
-        await self.app.bot.send_message(
+
+        def _c(key: str, label: str) -> str:
+            ci = e.commutes.get(key)
+            return f"{label}: <b>{ci.minutes}m</b>" if ci and ci.minutes is not None else f"{label}: N/A"
+
+        commute_line = " · ".join(
+            [
+                _c("imperial", "Imperial"),
+                _c("ko", "KO"),
+                _c("los_banditos", "Los Banditos"),
+            ]
+        )
+        votes = self.storage.get_votes(item.fingerprint)
+        msg = (
+            f"👀 <b>New {_esc(l.portal.title())} Alert (Quick Manual Photo Check)</b>\n"
+            f"📌 {_esc(l.title)}\n"
+            f"📍 {walk_str} | 💷 <b>{rent_str}</b>{eff_str} | 🛏 {l.bedrooms or '?'} bed\n"
+            f"🚇 <i>Est. commutes:</i> {commute_line}\n"
+            f"ℹ️ <i>{_esc(l.portal.title())} uses Human Verification, so photos weren't AI-scored — "
+            f"open the link (or paste its Rightmove link with /check). Logged to Google Sheet.</i>\n"
+            f"🔗 <a href=\"{html.escape(l.url, quote=True)}\">Open {_esc(l.portal.title())} Listing</a>"
+        )
+        sent = await self.app.bot.send_message(
             chat_id=target_chat,
             text=msg,
             parse_mode=ParseMode.HTML,
             disable_web_page_preview=False,
+            reply_markup=build_vote_keyboard(item.fingerprint, votes),
         )
+        self.storage.set_telegram_message_id(item.fingerprint, sent.message_id)
 
     async def cmd_check(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not context.args:

@@ -132,13 +132,26 @@ class Enricher:
         try:
             if data.postcode:
                 pc = data.postcode.replace(" ", "")
-                resp = await client.get(f"https://api.postcodes.io/postcodes/{pc}")
-                if resp.status_code == 200:
-                    res = resp.json().get("result") or {}
-                    data.lat = data.lat or res.get("latitude")
-                    data.lon = data.lon or res.get("longitude")
-                    data.postcode = res.get("postcode") or data.postcode
-                    data.borough = res.get("admin_district")
+                if len(pc) >= 5:
+                    resp = await client.get(f"https://api.postcodes.io/postcodes/{pc}")
+                    if resp.status_code == 200:
+                        res = resp.json().get("result") or {}
+                        data.lat = data.lat or res.get("latitude")
+                        data.lon = data.lon or res.get("longitude")
+                        data.postcode = res.get("postcode") or data.postcode
+                        data.borough = res.get("admin_district")
+                else:
+                    # Outcode-only fallback (e.g., W12, W6, SW6 from email/URL slug)
+                    resp = await client.get(f"https://api.postcodes.io/outcodes/{pc}")
+                    if resp.status_code == 200:
+                        res = resp.json().get("result") or {}
+                        data.lat = data.lat or res.get("latitude")
+                        data.lon = data.lon or res.get("longitude")
+                        districts = res.get("admin_district") or []
+                        if isinstance(districts, list) and districts:
+                            data.borough = districts[0]
+                        elif isinstance(districts, str):
+                            data.borough = districts
             elif data.lat is not None and data.lon is not None:
                 resp = await client.get(
                     "https://api.postcodes.io/postcodes",

@@ -499,6 +499,46 @@ class ListingScraper:
         return extract_search_result_urls(final_url, html, max_listings=max_listings)
 
 
+def listing_from_email_alert(url: str, subject: str = "", snippet: str = "") -> Listing:
+    """Build a best-effort Listing from an email alert + URL slug without fetching a blocked portal."""
+    portal = detect_portal(url)
+    slug = urlparse(url).path.replace("-", " ").replace("/", " ")
+    combined = f"{subject}\n{snippet}\n{slug}"
+
+    rent = parse_rent_pcm(f"{subject} {snippet}")
+    m_beds = re.search(r"\b(\d)\s*(?:bed|bedroom|br)\b", combined, re.IGNORECASE)
+    beds = int(m_beds.group(1)) if m_beds else None
+    m_pc = POSTCODE_RE.search(combined)
+    postcode = m_pc.group(1).upper() if m_pc else None
+
+    # Fallback: extract London outcode from URL slug/text (e.g. w12, w6, sw6, w5, w14)
+    if not postcode:
+        m_out = re.search(r"\b(W\d{1,2}|SW\d{1,2}|NW\d{1,2})\b", combined, re.IGNORECASE)
+        if m_out:
+            postcode = m_out.group(1).upper()
+
+    # Clean readable title from subject or URL slug
+    title = (subject or "").strip()
+    if not title or len(title) < 6:
+        slug_clean = re.sub(r"\b\d{5,}\b", "", slug).strip()
+        title = slug_clean.title() or f"{portal.title()} Listing"
+
+    return Listing(
+        url=url,
+        portal=portal,
+        external_id=re.search(r"(\d{5,12})", url).group(1) if re.search(r"(\d{5,12})", url) else "",
+        title=title[:160],
+        address=title[:160],
+        postcode=postcode,
+        monthly_rent=rent,
+        bills_included="bills included" in combined.lower() and "bills not included" not in combined.lower(),
+        bedrooms=beds,
+        furnished_status=normalize_furnished(combined),
+        available_from=parse_uk_date(combined),
+        description=snippet[:1500],
+    )
+
+
 def is_single_listing_url(url: str) -> bool:
     u = (url or "").lower()
     return bool(
