@@ -164,6 +164,19 @@ def test_hard_reject_no_sharers_and_late_march_move_in():
     assert mid_march.tier_action == "skip"
 
 
+def test_hard_reject_room_only_house_share():
+    room_only = score_listing(
+        _great_listing(title="Double room in 4 bed house share, W6", monthly_rent=1050),
+        _great_enrichment(),
+        _great_vision(is_whole_property=False),
+        _settings(),
+    )
+    assert room_only.hard_rejected
+    assert room_only.total_score <= 30
+    assert room_only.tier_action == "skip"
+    assert any("Room-only" in r for r in room_only.hard_reject_reasons)
+
+
 def test_loud_main_road_and_converted_lounge_penalties():
     noisy = score_listing(
         _great_listing(),

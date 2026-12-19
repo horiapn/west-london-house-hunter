@@ -217,6 +217,36 @@ def score_listing(
 
     # 1. Hard Gate checks
     text_blob = f"{listing.title} {listing.description} {' '.join(listing.key_features)}".lower()
+    title_blob = (listing.title or "").lower()
+
+    # Room-only / house-share / partial-let filter (we need the ENTIRE 4-5 bed property)
+    room_only_phrases = (
+        "room to rent",
+        "rooms to rent",
+        "double room in",
+        "single room in",
+        "ensuite room in",
+        "en-suite room in",
+        "house share",
+        "houseshare",
+        "flat share",
+        "flatshare",
+        "per room",
+        "rooms available in",
+        "room available in",
+        "co-living",
+        "coliving",
+        "bedsit",
+    )
+    min_whole_house_rent = 2600 if listing.bedrooms == 5 else 2200
+    if (
+        vision.is_whole_property is False
+        or any(p in title_blob for p in room_only_phrases)
+        or any(p in text_blob for p in ("per room", "room to rent", "house share", "flatshare", "flat share", "rooms available in", "room available in"))
+        or (listing.monthly_rent is not None and listing.monthly_rent < min_whole_house_rent)
+    ):
+        hard_reject_reasons.append("Room-only / house share (need entire 4–5 bed property)")
+
     if vision.sharer_hmo_status == "no_sharers" or any(
         phrase in text_blob
         for phrase in ("no sharers", "families only", "not suitable for sharers", "family only", "no hmo")

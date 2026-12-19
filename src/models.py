@@ -79,6 +79,7 @@ class VisionAssessment:
     has_box_room: bool = False
     has_garden_or_outdoor: bool = False
     has_damp_or_poor_condition: bool = False
+    is_whole_property: Optional[bool] = None  # False if room-only / house share / partial let
     sharer_hmo_status: str = "unknown"        # allowed | no_sharers | unknown
     honest_take: str = ""
     ask_agent_questions: List[str] = field(default_factory=list)
