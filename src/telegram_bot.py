@@ -84,12 +84,16 @@ def format_alert_html(item: ProcessedListing, votes: Optional[Dict[str, List[str
         f"💷 <b>{rent_str}</b>{eff_str} | 🛏 {l.bedrooms or '?'} bed | 🛋 {_esc(l.furnished_status)} | 📅 {_esc(move_in)}",
     ]
 
+    if s.suggested_room_split:
+        split_str = " · ".join(f"{_esc(k)} £{v:,}" for k, v in s.suggested_room_split.items())
+        lines.append(f"🏠 <i>Est. room split (incl. bills):</i> {split_str}")
+
     if e.nearest_gym_name:
         lines.append(
             f"🏋️ Nearest gym: {_esc(e.nearest_gym_name)} ({e.nearest_gym_walk_minutes:.0f}m walk)"
         )
 
-    lines.append(f"🚇 <i>Info commutes:</i> {commute_line}")
+    lines.append(f"🚇 <i>Info commute:</i> {commute_line}")
 
     if s.summary_flags:
         lines.append("🏷 " + " | ".join(_esc(f) for f in s.summary_flags[:6]))
@@ -101,6 +105,11 @@ def format_alert_html(item: ProcessedListing, votes: Optional[Dict[str, List[str
         f"• Price: {s.price_value_pts}/15 · Late-Feb Timing: {s.move_in_pts}/9 · Quiet Street: {s.street_quietness_pts}/8"
         + (f" · Penalties: {s.penalties:+.0f}" if s.penalties else "")
     )
+
+    if s.biggest_losses:
+        lines.append(
+            "📉 <b>Biggest Point Losses:</b> " + " · ".join(_esc(x) for x in s.biggest_losses)
+        )
 
     if s.hard_reject_reasons:
         lines.append("🚫 <b>Hard flags:</b> " + "; ".join(_esc(r) for r in s.hard_reject_reasons))

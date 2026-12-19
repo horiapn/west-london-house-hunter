@@ -165,6 +165,7 @@ class Settings:
     db_path: str = field(default_factory=lambda: os.getenv("DB_PATH", "data/house_hunter.db").strip())
     digest_hour_utc: int = field(default_factory=lambda: int(os.getenv("DIGEST_HOUR_UTC", "20")))
     port: int = field(default_factory=lambda: int(os.getenv("PORT", "8080")))
+    ingest_secret: str = field(default_factory=lambda: os.getenv("INGEST_SECRET", "").strip())
 
 
 def load_settings() -> Settings:

@@ -115,28 +115,65 @@ def _score_specs_and_appliances(listing: Listing, vision: VisionAssessment) -> f
 def _score_price_value(
     listing: Listing, effective_cost: Optional[int]
 ) -> Tuple[float, Optional[str]]:
-    """15 pts max based on Effective Monthly Cost vs bills-included target band."""
+    """
+    15 pts max based on Effective Monthly Cost vs bills-included target band.
+    Rewards bargains all the way down to ideal_max - £600 (15.0 -> 11.5 across £600).
+    """
     if effective_cost is None:
         return 7.5, None
 
     beds = listing.bedrooms if listing.bedrooms in (4, 5) else 4
-    ideal_max, hard_max = BUDGET_INCL_BILLS.get(beds, (4300, 4450))
+    ideal_max, hard_max = BUDGET_INCL_BILLS.get(beds, (4350, 4600))
 
     if effective_cost > hard_max + 200:
         return 0.0, f"Over hard budget cap (£{effective_cost:,}/mo eff. vs £{hard_max:,} max)"
 
-    if effective_cost <= ideal_max - 250:
+    if effective_cost <= ideal_max - 600:
         return 15.0, None
     if effective_cost <= ideal_max:
-        # Linear 12.0 -> 15.0
-        ratio = (ideal_max - effective_cost) / 250.0
-        return round(12.0 + 3.0 * ratio, 1), None
+        # Linear 11.5 -> 15.0 across £600 below ideal so real bargains stand out
+        ratio = (ideal_max - effective_cost) / 600.0
+        return round(11.5 + 3.5 * ratio, 1), None
     if effective_cost <= hard_max:
-        # Ideal -> Hard ceiling: 12.0 -> 4.0
+        # Ideal -> Gem stretch ceiling: 11.5 -> 4.0
         ratio = (hard_max - effective_cost) / max(1, (hard_max - ideal_max))
-        return round(4.0 + 8.0 * ratio, 1), None
-    # Slightly over hard_max (within £200 grace for negotiation)
+        return round(4.0 + 7.5 * ratio, 1), None
+    # Slightly over hard_max (within £200 negotiation grace)
     return 1.5, None
+
+
+def compute_suggested_room_split(
+    effective_cost: Optional[int],
+    bedrooms: Optional[int],
+    has_ensuite: Optional[bool],
+) -> dict:
+    """
+    Compute a fair, transparent monthly per-room split (incl. bills) summing to effective_cost.
+    Weights match the group's agreed tiers: Ensuite (+£150 over R2), R2 (+£75 over standard),
+    and smallest room (-£50 below standard) rounded cleanly to £5 increments.
+    """
+    if not effective_cost or bedrooms not in (4, 5):
+        return {}
+
+    if has_ensuite is False:
+        # No ensuite: 1 larger double (+75), middle rooms (0), smaller room (-50)
+        offsets = [75, 0, 0, -50] if bedrooms == 4 else [75, 0, 0, 0, -50]
+        labels = ["Room 1 (Large)", "Room 2", "Room 3", "Room 4 (Small)"] if bedrooms == 4 else [
+            "Room 1 (Large)", "Room 2", "Room 3", "Room 4", "Room 5 (Small)"
+        ]
+    else:
+        # Ensuite (+225 over std / +150 over R2), R2 (+75), std (0), smaller room (-50)
+        offsets = [225, 75, 0, -50] if bedrooms == 4 else [225, 75, 0, 0, -50]
+        labels = ["Ensuite", "Room 2", "Room 3", "Room 4 (Small)"] if bedrooms == 4 else [
+            "Ensuite", "Room 2", "Room 3", "Room 4", "Room 5 (Small)"
+        ]
+
+    base = (effective_cost - sum(offsets)) / bedrooms
+    raw = [int(round((base + off) / 5.0) * 5) for off in offsets]
+    # Adjust largest room by remainder so sum matches effective_cost exactly
+    diff = effective_cost - sum(raw)
+    raw[0] += diff
+    return dict(zip(labels, raw))
 
 
 def _score_move_in(
@@ -359,6 +396,46 @@ def score_listing(
     else:
         tier_action = "digest"
 
+    # 4. Identify top 3 biggest point losses for instant human context
+    loss_candidates: List[Tuple[float, str]] = []
+    if 18.0 - light_and_living_pts >= 2.5:
+        loss_candidates.append(
+            (18.0 - light_and_living_pts, f"Light & lounge (−{18.0 - light_and_living_pts:.1f})")
+        )
+    if 16.0 - station_and_commute_pts >= 2.5:
+        walk_note = f"{enrichment.walk_to_hub_minutes:.0f}m walk" if enrichment.walk_to_hub_minutes is not None else "unknown walk"
+        loss_candidates.append(
+            (16.0 - station_and_commute_pts, f"Station walk ({walk_note}: −{16.0 - station_and_commute_pts:.1f})")
+        )
+    if 18.0 - specs_and_appliances_pts >= 2.5:
+        loss_candidates.append(
+            (18.0 - specs_and_appliances_pts, f"Specs/appliances (−{18.0 - specs_and_appliances_pts:.1f})")
+        )
+    if 16.0 - kitchen_condition_layout_pts >= 2.5:
+        loss_candidates.append(
+            (16.0 - kitchen_condition_layout_pts, f"Kitchen/finish/rooms (−{16.0 - kitchen_condition_layout_pts:.1f})")
+        )
+    if 15.0 - price_pts >= 2.5:
+        cost_note = f"£{effective_cost:,} eff." if effective_cost else "unknown"
+        loss_candidates.append((15.0 - price_pts, f"Price ({cost_note}: −{15.0 - price_pts:.1f})"))
+    if 9.0 - move_in_pts >= 2.5:
+        avail_note = listing.available_from.strftime("%d %b") if listing.available_from else (listing.available_raw or "TBC")
+        loss_candidates.append((9.0 - move_in_pts, f"Move-in ({avail_note}: −{9.0 - move_in_pts:.1f})"))
+    if 8.0 - street_pts >= 2.5:
+        loss_candidates.append((8.0 - street_pts, f"Street/area (−{8.0 - street_pts:.1f})"))
+
+    for pr in penalty_reasons:
+        # Extract numeric magnitude e.g. "(-10)" -> 10.0 for sorting
+        import re as _re
+        m_pen = _re.search(r"\(-(\d+(?:\.\d+)?)\)", pr)
+        mag = float(m_pen.group(1)) if m_pen else 10.0
+        loss_candidates.append((mag, f"Penalty: {pr}"))
+
+    loss_candidates.sort(key=lambda x: x[0], reverse=True)
+    biggest_losses = [label for _, label in loss_candidates[:3]]
+
+    room_split = compute_suggested_room_split(effective_cost, listing.bedrooms, vision.has_ensuite)
+
     return ScoreBreakdown(
         total_score=final_score,
         light_and_living_pts=light_and_living_pts,
@@ -372,6 +449,8 @@ def score_listing(
         hard_rejected=hard_rejected,
         hard_reject_reasons=hard_reject_reasons,
         penalty_reasons=penalty_reasons,
+        biggest_losses=biggest_losses,
+        suggested_room_split=room_split,
         effective_monthly_cost=effective_cost,
         tier_action=tier_action,
         summary_flags=summary_flags,

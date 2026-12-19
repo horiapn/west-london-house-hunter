@@ -7,7 +7,7 @@ import logging
 import re
 from dataclasses import dataclass
 from email.message import Message
-from typing import List, Set, Tuple
+from typing import Dict, List, Set, Tuple
 
 from bs4 import BeautifulSoup
 
@@ -22,6 +22,7 @@ class AlertItem:
     url: str
     email_subject: str = ""
     email_snippet: str = ""
+    email_uid: str = ""
 
 LISTING_URL_PATTERNS = [
     re.compile(r"https?://(?:www\.)?rightmove\.co\.uk/properties/\d+[^\s\"'<>]*", re.IGNORECASE),
@@ -38,11 +39,39 @@ def extract_listing_urls_from_text(text: str) -> List[str]:
     seen: Set[str] = set()
     for pat in LISTING_URL_PATTERNS:
         for match in pat.findall(text or ""):
-            clean = match.rstrip(").,;\"'").split("?")[0]
+            clean = match.rstrip(").,;\"'").split("?")[0].rstrip("/")
             if clean not in seen:
                 seen.add(clean)
                 found.append(clean)
     return found
+
+
+def per_listing_snippets(body: str, urls: List[str], max_chars: int = 600) -> Dict[str, str]:
+    """
+    Alert emails often bundle multiple listings. For each URL, find the smallest enclosing
+    HTML block containing its price without overlapping another listing URL.
+    """
+    out: Dict[str, str] = {}
+    soup = BeautifulSoup(body, "html.parser")
+    for a in soup.find_all("a", href=True):
+        found = extract_listing_urls_from_text(a["href"])
+        if not found or found[0] not in urls or found[0] in out:
+            continue
+        url = found[0]
+        node = a
+        best = a.get_text(" ", strip=True)
+        for _ in range(8):
+            node = node.parent
+            if node is None:
+                break
+            others = [u for u in extract_listing_urls_from_text(str(node)) if u != url]
+            if others:
+                break
+            best = node.get_text(" ", strip=True)
+            if "£" in best:
+                break
+        out[url] = best[:max_chars]
+    return out
 
 
 def _extract_email_body(msg: Message) -> str:
@@ -90,7 +119,7 @@ class EmailAlertWatcher:
                 if self.storage.is_email_processed(uid):
                     continue
 
-                st, msg_data = mail.uid("fetch", uid_bytes, "(RFC822)")
+                st, msg_data = mail.uid("fetch", uid_bytes, "(BODY.PEEK[])")
                 if st != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
                     continue
 
@@ -104,12 +133,22 @@ class EmailAlertWatcher:
                     urls = extract_listing_urls_from_text(body)
                     if urls:
                         plain_text = BeautifulSoup(body, "html.parser").get_text(" ", strip=True)[:1200]
+                        snippets = per_listing_snippets(body, urls) if len(urls) > 1 else {}
                         items = [
-                            AlertItem(url=u, email_subject=raw_subject[:180], email_snippet=plain_text)
+                            AlertItem(
+                                url=u,
+                                email_subject=raw_subject[:180],
+                                email_snippet=snippets.get(u, plain_text if len(urls) == 1 else ""),
+                                email_uid=uid,
+                            )
                             for u in urls
                         ]
                         results.append((uid, items))
-                self.storage.mark_email_processed(uid)
+                    else:
+                        # Non-listing portal email (welcome/newsletter): safe to mark processed immediately
+                        self.storage.mark_email_processed(uid)
+                else:
+                    self.storage.mark_email_processed(uid)
         finally:
             try:
                 mail.logout()
@@ -117,13 +156,16 @@ class EmailAlertWatcher:
                 pass
         return results
 
-    async def poll_new_alerts(self) -> List[AlertItem]:
+    async def poll_new_batches(self) -> List[Tuple[str, List[AlertItem]]]:
+        """Return (email_uid, [AlertItem, ...]) batches so caller marks UIDs processed AFTER scoring."""
         try:
-            batches = await asyncio.to_thread(self._poll_sync)
+            return await asyncio.to_thread(self._poll_sync)
         except Exception as exc:
             logger.error("IMAP poll error: %s", exc)
             return []
 
+    async def poll_new_alerts(self) -> List[AlertItem]:
+        batches = await self.poll_new_batches()
         all_items: List[AlertItem] = []
         seen: Set[str] = set()
         for _, items in batches:

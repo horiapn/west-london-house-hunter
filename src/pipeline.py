@@ -5,12 +5,12 @@ from typing import Dict, Optional
 
 from .config import Settings
 from .enrichment import Enricher
-from .models import ProcessedListing, ScoreBreakdown, VisionAssessment
-from .scoring import compute_effective_monthly_cost, score_listing
+from .models import ProcessedListing
+from .scoring import score_listing
 from .scraper import ListingScraper, listing_from_email_alert
 from .sheets_sync import SheetsSync
 from .storage import Storage, compute_fingerprint
-from .vision_llm import VisionReviewer
+from .vision_llm import VisionReviewer, _fallback_text_assessment
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +71,8 @@ def serialize_processed(item: ProcessedListing) -> Dict:
         "hard_rejected": s.hard_rejected,
         "hard_reject_reasons": s.hard_reject_reasons,
         "penalty_reasons": s.penalty_reasons,
+        "biggest_losses": s.biggest_losses,
+        "suggested_room_split": s.suggested_room_split,
         "summary_flags": s.summary_flags,
         "tier_action": s.tier_action,
         "honest_take": v.honest_take,
@@ -97,14 +99,23 @@ class ListingPipeline:
         self.vision = VisionReviewer(settings)
 
     async def process_url(
-        self, url: str, force: bool = False
+        self, url: str, force: bool = False, allow_seen: bool = False
     ) -> Optional[ProcessedListing]:
-        if not force and self.storage.is_url_seen(url):
+        """allow_seen: re-fetch an already-seen URL (e.g. a 'price reduced' alert) to detect a drop."""
+        if not force and not allow_seen and self.storage.is_url_seen(url):
             logger.info("Skipping already-seen URL: %s", url)
             return None
 
         logger.info("Fetching listing: %s", url)
         listing = await self.scraper.fetch_listing(url)
+        return await self._process_listing(listing, force=force)
+
+    async def process_captured_html(self, url: str, html: str) -> Optional[ProcessedListing]:
+        """Score a listing page the user opened in their own browser (OpenRent/Zoopla), sent via /ingest."""
+        listing = self.scraper.parse_html(url, html)
+        return await self._process_listing(listing, force=True)
+
+    async def _process_listing(self, listing, force: bool = False) -> Optional[ProcessedListing]:
         fp = compute_fingerprint(listing)
 
         existing = self.storage.get_existing_by_fingerprint(fp)
@@ -161,37 +172,25 @@ class ListingPipeline:
         listing = listing_from_email_alert(url, subject=subject, snippet=snippet)
         fp = compute_fingerprint(listing)
         enrichment = await self.enricher.enrich(listing)
-        eff_cost = compute_effective_monthly_cost(listing, enrichment)
 
-        vision = VisionAssessment(
-            honest_take=(
-                f"{listing.portal.title()} requires browser Human Verification, so photos weren't reviewed automatically. "
-                f"Tap the link to inspect photos — cost and TfL commutes above were estimated from the email alert."
-            ),
-            ask_agent_questions=[],
-            model_used="email-metadata-only",
+        # Provisional score from email text + location only — catches hard rejects (3-beds, £6k+, no sharers, Mar 8+)
+        vision = _fallback_text_assessment(listing)
+        vision.honest_take = (
+            f"{listing.portal.title()} requires browser Human Verification, so photos weren't reviewed automatically. "
+            f"Open it in your browser and tap the capture button for a full Vision AI score."
         )
-        score = ScoreBreakdown(
-            total_score=0,
-            light_and_living_pts=0.0,
-            station_and_commute_pts=0.0,
-            specs_and_appliances_pts=0.0,
-            kitchen_condition_layout_pts=0.0,
-            price_value_pts=0.0,
-            move_in_pts=0.0,
-            street_quietness_pts=0.0,
-            penalties=0.0,
-            effective_monthly_cost=eff_cost,
-            tier_action="manual_check",
-            summary_flags=["👀 Manual photo check needed"],
-        )
+        vision.model_used = "email-metadata-only"
+        score = score_listing(listing, enrichment, vision, self.settings)
+        score.tier_action = "skip" if score.hard_rejected else "manual_check"
+        score.summary_flags.insert(0, "👀 Provisional (no photos)")
+
         item = ProcessedListing(
             fingerprint=fp,
             listing=listing,
             enrichment=enrichment,
             vision=vision,
             score=score,
-            status="manual_check",
+            status="skipped" if score.hard_rejected else "manual_check",
         )
         payload = serialize_processed(item)
         self.storage.save_processed_listing(item, payload)

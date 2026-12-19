@@ -91,19 +91,21 @@ class VisionAssessment:
 @dataclass
 class ScoreBreakdown:
     total_score: int
-    light_and_living_pts: float               # /22
-    station_and_commute_pts: float            # /20 (14 walk/hub + 6 Imperial)
+    light_and_living_pts: float               # /18
+    station_and_commute_pts: float            # /16
     specs_and_appliances_pts: float           # /18
-    kitchen_condition_layout_pts: float       # /14
-    price_value_pts: float                    # /11
+    kitchen_condition_layout_pts: float       # /16
+    price_value_pts: float                    # /15
     move_in_pts: float                        # /9
-    street_quietness_pts: float               # /6
+    street_quietness_pts: float               # /8
     penalties: float                          # negative number <= 0
     hard_rejected: bool = False
     hard_reject_reasons: List[str] = field(default_factory=list)
     penalty_reasons: List[str] = field(default_factory=list)
+    biggest_losses: List[str] = field(default_factory=list)
+    suggested_room_split: Dict[str, int] = field(default_factory=dict)
     effective_monthly_cost: Optional[int] = None
-    tier_action: str = "skip"                 # instant_alert | digest | skip
+    tier_action: str = "skip"                 # instant_alert | digest | skip | manual_check
     summary_flags: List[str] = field(default_factory=list)
 
 

@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "House Hunter Capture",
+  "version": "1.0",
+  "description": "Send the listing page you're viewing to the West London House Hunter bot for full scoring.",
+  "action": { "default_title": "Score this listing" },
+  "background": { "service_worker": "background.js" },
+  "permissions": ["activeTab", "scripting"],
+  "host_permissions": ["https://*.up.railway.app/*"]
+}

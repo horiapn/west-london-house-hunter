@@ -221,3 +221,105 @@ def test_parsers_helpers():
     assert stub.monthly_rent == 3850
     assert stub.postcode == "W12"
     assert stub.furnished_status == "unfurnished"
+
+
+def test_date_parser_skips_non_month_words():
+    assert parse_uk_date("4 bedroom house, available from 20th February 2027") == date(2027, 2, 20)
+    assert parse_uk_date("2 may be negotiable, available 1st March 2027") == date(2027, 3, 1)
+
+
+def test_multi_listing_email_gets_per_listing_snippets():
+    from src.email_watcher import per_listing_snippets
+
+    html = (
+        '<table><tr><td><a href="https://www.zoopla.co.uk/to-rent/details/111/?utm=x">pic</a>'
+        "<p>4 bed terraced house</p><p>£4,200 pcm</p><p>Brackenbury Road, W6</p></td></tr>"
+        '<tr><td><a href="https://www.zoopla.co.uk/to-rent/details/222/">5 bed semi</a>'
+        "<p>£5,900 pcm</p><p>Acton W3</p></td></tr></table>"
+    )
+    urls = extract_listing_urls_from_text(html)
+    snips = per_listing_snippets(html, urls)
+    second = listing_from_email_alert(
+        urls[1], subject="2 new properties match your search", snippet=snips[urls[1]]
+    )
+    assert second.monthly_rent == 5900
+    assert second.bedrooms == 5
+    assert second.postcode == "W3"
+    assert "semi" in second.title
+
+
+def test_bargain_price_curve_and_room_split_and_biggest_losses():
+    # £3,750 eff (~£3,235 listed in H&F) should beat £4,250 eff clearly
+    bargain = score_listing(
+        _great_listing(monthly_rent=3235), _great_enrichment(), _great_vision(), _settings()
+    )
+    ideal = score_listing(
+        _great_listing(monthly_rent=3735), _great_enrichment(), _great_vision(), _settings()
+    )
+    assert bargain.price_value_pts == 15.0
+    assert bargain.price_value_pts > ideal.price_value_pts + 2.0
+
+    # Suggested room split should sum exactly to effective_monthly_cost
+    assert sum(ideal.suggested_room_split.values()) == ideal.effective_monthly_cost
+    assert ideal.suggested_room_split["Ensuite"] > ideal.suggested_room_split["Room 2"]
+
+    # Biggest point losses surfaces clear top deficits
+    weak = score_listing(
+        _great_listing(monthly_rent=4050, available_from=date(2027, 2, 3)),
+        _great_enrichment(walk_to_hub_minutes=12.0),
+        _great_vision(has_ensuite=False),
+        _settings(),
+    )
+    assert len(weak.biggest_losses) == 3
+    assert any("Station walk" in x or "No ensuite" in x for x in weak.biggest_losses)
+
+
+def test_street_address_only_avoids_station_title_false_positive():
+    from src.enrichment import _street_address_only
+
+    cleaned = _street_address_only("Sinclair Road, moments from Goldhawk Road station, W14")
+    assert "goldhawk road" not in cleaned
+    assert "sinclair road" in cleaned
+
+
+def test_ingest_endpoint_requires_secret_and_listing_url():
+    import asyncio
+    from aiohttp.test_utils import TestClient, TestServer
+    from src.main import start_health_server
+
+    class FakeItem:
+        class score:
+            total_score = 81
+            hard_rejected = False
+
+    class FakePipeline:
+        async def process_captured_html(self, url, html):
+            return FakeItem()
+
+    async def run():
+        runner = await start_health_server(0, FakePipeline(), None, "s3cret")
+        client = TestClient(TestServer(runner.app))
+        await client.start_server()
+        try:
+            r = await client.post(
+                "/ingest",
+                json={"url": "https://www.zoopla.co.uk/to-rent/details/1234567", "html": "<html/>"},
+            )
+            assert r.status == 401
+            r = await client.post(
+                "/ingest",
+                headers={"X-Ingest-Secret": "s3cret"},
+                json={"url": "https://www.zoopla.co.uk/search", "html": "x"},
+            )
+            assert r.status == 400
+            r = await client.post(
+                "/ingest",
+                headers={"X-Ingest-Secret": "s3cret"},
+                json={"url": "https://www.openrent.co.uk/property-to-rent/london/4-bed-w12/3071288", "html": "<html/>"},
+            )
+            assert r.status == 200 and (await r.json())["score"] == 81
+        finally:
+            await client.close()
+            await runner.cleanup()
+
+    asyncio.run(run())

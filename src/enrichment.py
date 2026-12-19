@@ -4,6 +4,7 @@ import asyncio
 import logging
 import math
 import re
+from datetime import date, timedelta
 from typing import Dict, Optional, Tuple
 import httpx
 
@@ -55,6 +56,23 @@ def find_best_hub(lat: float, lon: float) -> Tuple[StationHub, float]:
     return best_hub, best_walk
 
 
+def _next_representative_monday() -> str:
+    """Return a clean upcoming non-holiday weekday YYYYMMDD for TfL timetable queries."""
+    d = date.today() + timedelta(days=7)
+    # Advance to Monday (weekday == 0); skip late-Dec holiday week
+    while d.weekday() != 0 or (d.month == 12 and d.day >= 22) or (d.month == 1 and d.day <= 3):
+        d += timedelta(days=1)
+    return d.strftime("%Y%m%d")
+
+
+def _street_address_only(address: str) -> str:
+    """Normalise address and strip 'near X station' phrases to avoid false road-noise hits."""
+    s = (address or "").lower()
+    s = re.sub(r"\b(?:near|moments from|close to|opposite|off)\s+[^,]+", "", s)
+    s = re.sub(r"\b[a-z\s]+station\b", "", s)
+    return s.strip()
+
+
 class Enricher:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -80,14 +98,15 @@ class Enricher:
             # 1. Geocode & borough via postcodes.io
             await self._geocode_postcodes_io(client, data)
 
-            # 2. Text checks for quiet pockets & noisy roads
-            addr_blob = f"{listing.address} {listing.title}".lower()
+            # 2. Street-address-only checks for quiet pockets & noisy roads
+            # (Avoid matching marketing fluff like "close to Chiswick" or "near Goldhawk Road station")
+            addr_only = _street_address_only(listing.address)
             for pocket in QUIET_POCKET_KEYWORDS:
-                if pocket in addr_blob or pocket in (listing.description or "").lower():
+                if pocket in addr_only:
                     data.quiet_pocket_match = pocket.title()
                     break
             for road in NOISY_ROAD_KEYWORDS:
-                if road in addr_blob:
+                if road in addr_only:
                     data.on_loud_main_road = True
                     data.noise_details = road.title()
                     break
@@ -203,7 +222,7 @@ class Enricher:
             return self._tfl_cache[cache_key]
 
         params = {
-            "date": "20270118",  # Representative weekday timetable
+            "date": _next_representative_monday(),
             "time": dep_time,
             "timeIs": "Departing",
         }

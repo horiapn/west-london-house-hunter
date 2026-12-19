@@ -70,16 +70,24 @@ def parse_uk_date(raw: str) -> Optional[date]:
         except ValueError:
             pass
 
-    # e.g. "22nd February 2027" or "22 Feb 2027" or "18 Feb"
-    m = re.search(r"(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]+)(?:\s+(\d{4}))?", s)
-    if m and m.group(2) in MONTH_MAP:
+    # e.g. "22nd February 2027" or "22 Feb 2027" or "18 Feb".
+    # Use finditer (not search) so "4 bedroom house, available 20th Feb" skips "4 bedroom".
+    today = date.today()
+    for m in re.finditer(r"(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]+)(?:\s+(\d{4}))?", s):
+        word = m.group(2)
+        if word not in MONTH_MAP or (word == "may" and not m.group(3)):
+            continue
         day = int(m.group(1))
-        month = MONTH_MAP[m.group(2)]
-        year = int(m.group(3)) if m.group(3) else (2027 if month <= 6 else 2026)
+        month = MONTH_MAP[word]
+        if m.group(3):
+            year = int(m.group(3))
+        else:
+            # Infer nearest upcoming year cleanly instead of hardcoding 2026/2027
+            year = today.year + (1 if month < today.month - 2 else 0)
         try:
             return date(year, month, day)
         except ValueError:
-            pass
+            continue
 
     return None
 
@@ -239,6 +247,12 @@ class ListingScraper:
         if is_bot_challenge(resp.status_code, html):
             raise PortalBlockedError(portal, resp.status_code, final_url)
 
+        return self.parse_html(final_url, html)
+
+    def parse_html(self, url: str, html: str) -> Listing:
+        """Parse listing HTML whether fetched directly or captured from the user's own browser."""
+        final_url = url
+        portal = detect_portal(final_url)
         if portal == "rightmove":
             parsed = self._parse_rightmove(final_url, html)
             if parsed:
@@ -517,8 +531,11 @@ def listing_from_email_alert(url: str, subject: str = "", snippet: str = "") -> 
         if m_out:
             postcode = m_out.group(1).upper()
 
-    # Clean readable title from subject or URL slug
+    # Clean readable title from subject or per-listing snippet / URL slug
     title = (subject or "").strip()
+    generic_subject = re.search(r"\bnew\b|match|propert(?:y|ies) for you|alert", title, re.IGNORECASE)
+    if generic_subject and snippet and len(snippet) < 700:
+        title = snippet.strip()
     if not title or len(title) < 6:
         slug_clean = re.sub(r"\b\d{5,}\b", "", slug).strip()
         title = slug_clean.title() or f"{portal.title()} Listing"
