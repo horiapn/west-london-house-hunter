@@ -1,0 +1,269 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+import re
+from typing import Dict, Optional, Tuple
+import httpx
+
+from .config import (
+    BOROUGH_MONTHLY_COUNCIL_TAX,
+    DEFAULT_MONTHLY_COUNCIL_TAX,
+    DESTINATIONS,
+    ESTIMATED_MONTHLY_UTILITIES,
+    NOISY_ROAD_KEYWORDS,
+    QUIET_POCKET_KEYWORDS,
+    Settings,
+    StationHub,
+    TARGET_HUBS,
+)
+from .models import CommuteInfo, EnrichmentData, Listing
+
+logger = logging.getLogger(__name__)
+
+POSTCODE_RE = re.compile(r"\b([A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})\b", re.IGNORECASE)
+
+
+def haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371000.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+
+def estimate_walk_minutes(meters: float) -> float:
+    # Urban street factor (~1.28x straight line) at 80 m/min (4.8 km/h)
+    return round((meters * 1.28) / 80.0, 1)
+
+
+def find_best_hub(lat: float, lon: float) -> Tuple[StationHub, float]:
+    best_hub = TARGET_HUBS[0]
+    best_score = -1.0
+    best_walk = 99.0
+    for hub in TARGET_HUBS:
+        dist = haversine_meters(lat, lon, hub.lat, hub.lon)
+        walk_m = estimate_walk_minutes(dist)
+        # Prefer close major hubs
+        rank = hub.hub_quality / max(1.0, walk_m)
+        if rank > best_score:
+            best_score = rank
+            best_hub = hub
+            best_walk = walk_m
+    return best_hub, best_walk
+
+
+class Enricher:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self._tfl_cache: Dict[str, CommuteInfo] = {}
+        self._tfl_sem = asyncio.Semaphore(3)
+
+    async def enrich(self, listing: Listing) -> EnrichmentData:
+        data = EnrichmentData()
+        beds = listing.bedrooms if listing.bedrooms in (4, 5) else 4
+        data.est_utilities_monthly = ESTIMATED_MONTHLY_UTILITIES.get(beds, 350)
+
+        # Extract postcode from listing or address text
+        postcode = listing.postcode
+        if not postcode:
+            m = POSTCODE_RE.search(f"{listing.address} {listing.title} {listing.description}")
+            if m:
+                postcode = m.group(1).upper()
+        data.postcode = postcode
+        data.lat = listing.lat
+        data.lon = listing.lon
+
+        async with httpx.AsyncClient(timeout=15.0, headers={"User-Agent": "WestLondonHouseHunter/1.0"}) as client:
+            # 1. Geocode & borough via postcodes.io
+            await self._geocode_postcodes_io(client, data)
+
+            # 2. Text checks for quiet pockets & noisy roads
+            addr_blob = f"{listing.address} {listing.title}".lower()
+            for pocket in QUIET_POCKET_KEYWORDS:
+                if pocket in addr_blob or pocket in (listing.description or "").lower():
+                    data.quiet_pocket_match = pocket.title()
+                    break
+            for road in NOISY_ROAD_KEYWORDS:
+                if road in addr_blob:
+                    data.on_loud_main_road = True
+                    data.noise_details = road.title()
+                    break
+
+            if data.lat is not None and data.lon is not None:
+                # 3. Best hub + real walking time via TfL walking leg (fallback to street-adjusted haversine)
+                hub, est_walk = find_best_hub(data.lat, data.lon)
+                data.nearest_hub_name = hub.name
+                data.nearest_hub_badge = hub.area_badge
+                data.nearest_hub_lines = list(hub.lines)
+                data.nearest_hub_quality = hub.hub_quality
+                real_walk = await self._tfl_walk_minutes(client, data.lat, data.lon, hub.lat, hub.lon)
+                data.walk_to_hub_minutes = real_walk if real_walk is not None else est_walk
+
+                # 4. Live TfL commutes to all 4 destinations + OSM noise & gym check concurrently
+                tfl_tasks = [
+                    self._tfl_journey(client, data.lat, data.lon, name, dlat, dlon, dep_time)
+                    for name, (dlat, dlon, dep_time) in DESTINATIONS.items()
+                ]
+                osm_task = self._osm_noise_and_gym_check(client, data.lat, data.lon)
+                results = await asyncio.gather(*tfl_tasks, osm_task, return_exceptions=True)
+
+                for name, res in zip(DESTINATIONS.keys(), results[:-1]):
+                    if isinstance(res, CommuteInfo):
+                        data.commutes[name] = res
+
+                osm_res = results[-1]
+                if isinstance(osm_res, dict):
+                    if osm_res.get("loud_road"):
+                        data.on_loud_main_road = True
+                        if not data.noise_details:
+                            data.noise_details = osm_res["loud_road"]
+                    if osm_res.get("near_rail"):
+                        data.near_railway_noise = True
+                    if osm_res.get("gym_name"):
+                        data.nearest_gym_name = osm_res["gym_name"]
+                        data.nearest_gym_walk_minutes = osm_res["gym_walk"]
+
+        return data
+
+    async def _geocode_postcodes_io(self, client: httpx.AsyncClient, data: EnrichmentData) -> None:
+        try:
+            if data.postcode:
+                pc = data.postcode.replace(" ", "")
+                resp = await client.get(f"https://api.postcodes.io/postcodes/{pc}")
+                if resp.status_code == 200:
+                    res = resp.json().get("result") or {}
+                    data.lat = data.lat or res.get("latitude")
+                    data.lon = data.lon or res.get("longitude")
+                    data.postcode = res.get("postcode") or data.postcode
+                    data.borough = res.get("admin_district")
+            elif data.lat is not None and data.lon is not None:
+                resp = await client.get(
+                    "https://api.postcodes.io/postcodes",
+                    params={"lon": data.lon, "lat": data.lat, "limit": 1},
+                )
+                if resp.status_code == 200:
+                    results = resp.json().get("result") or []
+                    if results:
+                        data.postcode = results[0].get("postcode")
+                        data.borough = results[0].get("admin_district")
+
+            if data.borough:
+                data.est_council_tax_monthly = BOROUGH_MONTHLY_COUNCIL_TAX.get(
+                    data.borough, DEFAULT_MONTHLY_COUNCIL_TAX
+                )
+        except Exception as exc:
+            logger.warning("postcodes.io lookup failed: %s", exc)
+
+    async def _tfl_walk_minutes(
+        self, client: httpx.AsyncClient, lat1: float, lon1: float, lat2: float, lon2: float
+    ) -> Optional[float]:
+        params = {"mode": "walking"}
+        if self.settings.tfl_app_key:
+            params["app_key"] = self.settings.tfl_app_key
+        url = f"https://api.tfl.gov.uk/Journey/JourneyResults/{lat1:.5f},{lon1:.5f}/to/{lat2:.5f},{lon2:.5f}"
+        try:
+            async with self._tfl_sem:
+                resp = await client.get(url, params=params)
+            if resp.status_code == 200:
+                journeys = resp.json().get("journeys") or []
+                if journeys:
+                    return float(min(j["duration"] for j in journeys))
+        except Exception as exc:
+            logger.debug("TfL walking lookup failed: %s", exc)
+        return None
+
+    async def _tfl_journey(
+        self,
+        client: httpx.AsyncClient,
+        lat: float,
+        lon: float,
+        dest_name: str,
+        dlat: float,
+        dlon: float,
+        dep_time: str,
+    ) -> CommuteInfo:
+        cache_key = f"{lat:.3f},{lon:.3f}->{dest_name}"
+        if cache_key in self._tfl_cache:
+            return self._tfl_cache[cache_key]
+
+        params = {
+            "date": "20270118",  # Representative weekday timetable
+            "time": dep_time,
+            "timeIs": "Departing",
+        }
+        if self.settings.tfl_app_key:
+            params["app_key"] = self.settings.tfl_app_key
+
+        url = f"https://api.tfl.gov.uk/Journey/JourneyResults/{lat:.5f},{lon:.5f}/to/{dlat:.5f},{dlon:.5f}"
+        try:
+            async with self._tfl_sem:
+                resp = await client.get(url, params=params)
+            if resp.status_code == 200:
+                journeys = resp.json().get("journeys") or []
+                if journeys:
+                    best = min(journeys, key=lambda j: j["duration"])
+                    lines = []
+                    for leg in best.get("legs", []):
+                        mode = leg.get("mode", {}).get("name", "")
+                        if mode and mode != "walking":
+                            ro = (leg.get("routeOptions") or [{}])[0].get("name", mode)
+                            if not lines or lines[-1] != ro:
+                                lines.append(ro)
+                    info = CommuteInfo(
+                        destination=dest_name,
+                        minutes=int(best["duration"]),
+                        route_summary=" → ".join(lines) if lines else "Walk",
+                    )
+                    self._tfl_cache[cache_key] = info
+                    return info
+        except Exception as exc:
+            logger.warning("TfL journey lookup failed for %s: %s", dest_name, exc)
+
+        return CommuteInfo(destination=dest_name, minutes=None, route_summary="N/A")
+
+    async def _osm_noise_and_gym_check(
+        self, client: httpx.AsyncClient, lat: float, lon: float
+    ) -> Dict:
+        """Query OpenStreetMap Overpass for immediate A-road/rail noise (<=45m) & nearby gyms (<=900m)."""
+        query = f"""
+        [out:json][timeout:10];
+        (
+          way(around:45,{lat:.5f},{lon:.5f})["highway"~"^(motorway|trunk|primary)$"];
+          way(around:40,{lat:.5f},{lon:.5f})["railway"~"^(rail|subway|light_rail)$"]["tunnel"!="yes"];
+          node(around:900,{lat:.5f},{lon:.5f})["leisure"="fitness_centre"];
+          way(around:900,{lat:.5f},{lon:.5f})["leisure"="fitness_centre"];
+        );
+        out center tags;
+        """
+        out: Dict = {"loud_road": None, "near_rail": False, "gym_name": None, "gym_walk": None}
+        try:
+            resp = await client.post(
+                "https://overpass-api.de/api/interpreter",
+                data={"data": query},
+                timeout=12.0,
+            )
+            if resp.status_code != 200:
+                return out
+            elements = resp.json().get("elements") or []
+            best_gym_dist = 999999.0
+            for el in elements:
+                tags = el.get("tags") or {}
+                if tags.get("highway") in ("motorway", "trunk", "primary"):
+                    out["loud_road"] = tags.get("name") or tags.get("ref") or tags.get("highway")
+                elif tags.get("railway") in ("rail", "subway", "light_rail"):
+                    out["near_rail"] = True
+                elif tags.get("leisure") == "fitness_centre" and tags.get("name"):
+                    glat = el.get("lat") or (el.get("center") or {}).get("lat")
+                    glon = el.get("lon") or (el.get("center") or {}).get("lon")
+                    if glat and glon:
+                        d = haversine_meters(lat, lon, glat, glon)
+                        if d < best_gym_dist:
+                            best_gym_dist = d
+                            out["gym_name"] = tags["name"]
+                            out["gym_walk"] = estimate_walk_minutes(d)
+        except Exception as exc:
+            logger.debug("OSM Overpass check failed (non-fatal): %s", exc)
+        return out

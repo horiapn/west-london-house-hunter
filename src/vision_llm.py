@@ -1,0 +1,199 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+from typing import Dict, List, Optional, Tuple
+import httpx
+
+from .config import Settings
+from .models import Listing, VisionAssessment
+
+logger = logging.getLogger(__name__)
+
+VISION_SYSTEM_PROMPT = """You are a brutally honest, eagle-eyed London rental property inspector helping 4 housemates (2 Imperial College postgrads + 2 young professionals) evaluate 4- or 5-bedroom houses in West London.
+
+Inspect ALL provided listing photos, floorplans, and listing text carefully. Do NOT fall for estate agent marketing fluff or HDR photo brightening tricks.
+
+Evaluate strictly against these criteria and return ONLY a valid JSON object matching this exact schema:
+{
+  "natural_light_score": float (0.0 to 1.0 — judge window sizes, real daylight, avoid basement gloom; pay special attention to daylight in the ensuite bedroom/bathroom),
+  "ensuite_natural_light_confirmed": true | false | null (true if ensuite bedroom/bath visibly has a real window/good light, false if dark/windowless/basement, null if not shown),
+  "living_room_score": float (0.0 to 1.0 — true separate lounge fitting a real sofa for 4-5 people + dining space, airy vibe; score <= 0.2 if living room was converted into a bedroom or is just a narrow kitchen corridor),
+  "has_true_living_room": true | false | null,
+  "has_ensuite": true | false | null (check both text and floorplan/photos),
+  "total_bathrooms_detected": integer | null,
+  "has_dishwasher": true | false | null (check text AND look at kitchen cabinets/appliances in photos),
+  "has_washing_machine": true | false | null,
+  "dryer_type": "separate" | "washer_dryer" | "none" | "unknown",
+  "kitchen_quality_score": float (0.0 to 1.0 — real counter/prep space, fridge/freezer capacity for 4-5 sharers, modern upkeep),
+  "finish_condition_score": float (0.0 to 1.0 — ensuite/bathroom tile & shower quality, fresh vs tired 1990s landlord flip),
+  "bedroom_fairness_score": float (0.0 to 1.0 — check floorplan room dimensions; high if all 4-5 bedrooms are decent doubles, low if one is tiny/cramped),
+  "has_box_room": true | false (true if any bedroom looks < 7 sqm or fits only a cramped single bed),
+  "has_garden_or_outdoor": true | false,
+  "has_damp_or_poor_condition": true | false (true if visible mould, condensation, peeling paint, or grim condition),
+  "sharer_hmo_status": "allowed" | "no_sharers" | "unknown" ("no_sharers" if text says families only / no sharers / not HMO compliant),
+  "honest_take": string (blunt, practical 2-3 sentence opinion a savvy London friend would send in a group chat),
+  "ask_agent_questions": [string, ...] (2-3 sharp practical questions based on what's missing or ambiguous, e.g. missing dryer photo, confirm HMO licence, Bedroom 4 size),
+  "red_flags": [string, ...],
+  "evidence_notes": [string, ...] (short bullets citing what you actually saw in photos/floorplan)
+}
+"""
+
+
+async def _fetch_image_b64(
+    client: httpx.AsyncClient, url: str
+) -> Optional[Tuple[str, str]]:
+    try:
+        resp = await client.get(url, timeout=12.0, follow_redirects=True)
+        if resp.status_code != 200 or len(resp.content) > 5_000_000:
+            return None
+        ctype = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip().lower()
+        if not ctype.startswith("image/"):
+            return None
+        return ctype, base64.b64encode(resp.content).decode("ascii")
+    except Exception:
+        return None
+
+
+def _fallback_text_assessment(listing: Listing) -> VisionAssessment:
+    """Safe deterministic fallback when GEMINI_API_KEY is unset or API fails."""
+    blob = f"{listing.title} {listing.description} {' '.join(listing.key_features)}".lower()
+    has_ensuite = True if any(k in blob for k in ("ensuite", "en-suite", "en suite")) else None
+    has_dw = True if "dishwasher" in blob else None
+    has_wm = True if any(k in blob for k in ("washing machine", "washer", "utility")) else None
+    dryer = "unknown"
+    if any(k in blob for k in ("tumble dryer", "separate dryer")):
+        dryer = "separate"
+    elif any(k in blob for k in ("washer-dryer", "washer/dryer", "washer dryer")):
+        dryer = "washer_dryer"
+    sharer = "unknown"
+    if any(k in blob for k in ("no sharers", "families only", "family only")):
+        sharer = "no_sharers"
+    elif any(k in blob for k in ("hmo", "sharers welcome", "students welcome")):
+        sharer = "allowed"
+
+    return VisionAssessment(
+        natural_light_score=0.55,
+        living_room_score=0.6 if any(k in blob for k in ("living room", "reception", "lounge")) else 0.45,
+        has_true_living_room=True if any(k in blob for k in ("living room", "reception", "lounge")) else None,
+        has_ensuite=has_ensuite,
+        total_bathrooms_detected=listing.bathrooms,
+        has_dishwasher=has_dw,
+        has_washing_machine=has_wm,
+        dryer_type=dryer,
+        kitchen_quality_score=0.55,
+        finish_condition_score=0.55,
+        bedroom_fairness_score=0.55,
+        has_garden_or_outdoor=any(k in blob for k in ("garden", "patio", "terrace", "balcony")),
+        sharer_hmo_status=sharer,
+        honest_take="Vision AI unavailable (check GEMINI_API_KEY) — scored using listing text and objective data only.",
+        ask_agent_questions=[
+            "Confirm HMO licence for 4-5 unrelated sharers.",
+            "Confirm ensuite bathroom, dishwasher, and tumble dryer.",
+            "Confirm exact earliest/latest move-in date in late February.",
+        ],
+        model_used="fallback-text-only",
+    )
+
+
+class VisionReviewer:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+
+    async def review(self, listing: Listing) -> VisionAssessment:
+        if not self.settings.gemini_api_key:
+            logger.warning("GEMINI_API_KEY not set — using text-only fallback assessment.")
+            return _fallback_text_assessment(listing)
+
+        # Always include floorplans first, then top N listing photos
+        image_urls: List[str] = []
+        for u in listing.floorplan_urls[:2]:
+            if u not in image_urls:
+                image_urls.append(u)
+        for u in listing.photo_urls:
+            if len(image_urls) >= self.settings.max_photos_for_vision:
+                break
+            if u not in image_urls:
+                image_urls.append(u)
+
+        async with httpx.AsyncClient(
+            headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"}
+        ) as client:
+            fetched = await asyncio.gather(*[_fetch_image_b64(client, u) for u in image_urls])
+            images = [img for img in fetched if img is not None]
+
+            listing_summary = (
+                f"Title: {listing.title}\n"
+                f"Address: {listing.address}\n"
+                f"Postcode: {listing.postcode or 'Unknown'}\n"
+                f"Rent: £{listing.monthly_rent or 'Unknown'}/month (bills_included={listing.bills_included})\n"
+                f"Bedrooms: {listing.bedrooms or 'Unknown'} | Bathrooms: {listing.bathrooms or 'Unknown'}\n"
+                f"Furnished: {listing.furnished_status}\n"
+                f"Available: {listing.available_raw or listing.available_from or 'Unknown'}\n"
+                f"Key Features: {', '.join(listing.key_features) or 'None listed'}\n"
+                f"Description:\n{listing.description[:4000]}\n"
+                f"Images attached: {len(images)} (floorplans prioritised first)."
+            )
+
+            parts: List[Dict] = [{"text": listing_summary}]
+            for mime, b64 in images:
+                parts.append({"inline_data": {"mime_type": mime, "data": b64}})
+
+            payload = {
+                "system_instruction": {"parts": [{"text": VISION_SYSTEM_PROMPT}]},
+                "contents": [{"role": "user", "parts": parts}],
+                "generationConfig": {
+                    "temperature": 0.2,
+                    "responseMimeType": "application/json",
+                },
+            }
+
+            url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{self.settings.gemini_model}:generateContent"
+            )
+            try:
+                resp = await client.post(
+                    url,
+                    params={"key": self.settings.gemini_api_key},
+                    json=payload,
+                    timeout=60.0,
+                )
+                if resp.status_code != 200:
+                    logger.error("Gemini API error %s: %s", resp.status_code, resp.text[:400])
+                    return _fallback_text_assessment(listing)
+
+                body = resp.json()
+                raw_text = body["candidates"][0]["content"]["parts"][0]["text"]
+                parsed = json.loads(raw_text)
+                return self._parse_json(parsed)
+            except Exception as exc:
+                logger.error("Gemini Vision review failed: %s", exc)
+                return _fallback_text_assessment(listing)
+
+    def _parse_json(self, d: Dict) -> VisionAssessment:
+        return VisionAssessment(
+            natural_light_score=float(d.get("natural_light_score", 0.5)),
+            ensuite_natural_light_confirmed=d.get("ensuite_natural_light_confirmed"),
+            living_room_score=float(d.get("living_room_score", 0.5)),
+            has_true_living_room=d.get("has_true_living_room"),
+            has_ensuite=d.get("has_ensuite"),
+            total_bathrooms_detected=d.get("total_bathrooms_detected"),
+            has_dishwasher=d.get("has_dishwasher"),
+            has_washing_machine=d.get("has_washing_machine"),
+            dryer_type=str(d.get("dryer_type", "unknown")),
+            kitchen_quality_score=float(d.get("kitchen_quality_score", 0.5)),
+            finish_condition_score=float(d.get("finish_condition_score", 0.5)),
+            bedroom_fairness_score=float(d.get("bedroom_fairness_score", 0.5)),
+            has_box_room=bool(d.get("has_box_room", False)),
+            has_garden_or_outdoor=bool(d.get("has_garden_or_outdoor", False)),
+            has_damp_or_poor_condition=bool(d.get("has_damp_or_poor_condition", False)),
+            sharer_hmo_status=str(d.get("sharer_hmo_status", "unknown")),
+            honest_take=str(d.get("honest_take", "")),
+            ask_agent_questions=list(d.get("ask_agent_questions") or [])[:4],
+            red_flags=list(d.get("red_flags") or [])[:5],
+            evidence_notes=list(d.get("evidence_notes") or [])[:6],
+            model_used=self.settings.gemini_model,
+        )

@@ -1,0 +1,173 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Dict, List, Tuple
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+@dataclass(frozen=True)
+class StationHub:
+    name: str
+    lat: float
+    lon: float
+    lines: Tuple[str, ...]
+    hub_quality: float  # 1.0 = top multi-line hub, 0.85-0.95 = strong secondary station
+    area_badge: str     # Human-readable hub badge for Telegram card (not a penalty!)
+
+
+# Major West London Tube / Overground hubs in the target corridor
+TARGET_HUBS: Tuple[StationHub, ...] = (
+    StationHub("Shepherd's Bush", 51.5046, -0.2187, ("Central", "Mildmay Overground"), 1.00, "Shepherd's Bush"),
+    StationHub("Hammersmith", 51.4926, -0.2239, ("District", "Piccadilly", "H&C", "Circle"), 1.00, "Hammersmith"),
+    StationHub("West Brompton", 51.4872, -0.1955, ("District", "Mildmay Overground"), 0.98, "West Brompton"),
+    StationHub("Earl's Court", 51.4920, -0.1934, ("District", "Piccadilly"), 1.00, "Earl's Court"),
+    StationHub("Ealing Broadway", 51.5152, -0.3017, ("Elizabeth", "Central", "District", "GWR"), 1.00, "Ealing Broadway"),
+    StationHub("Barons Court", 51.4905, -0.2139, ("District", "Piccadilly"), 0.94, "Barons Court / Hammersmith"),
+    StationHub("West Kensington", 51.4907, -0.2065, ("District",), 0.90, "West Kensington"),
+    StationHub("Ravenscourt Park", 51.4942, -0.2359, ("District",), 0.90, "Ravenscourt Park"),
+    StationHub("Stamford Brook", 51.4950, -0.2459, ("District",), 0.88, "Stamford Brook / Chiswick"),
+    StationHub("Turnham Green", 51.4951, -0.2547, ("District", "Piccadilly"), 0.94, "Turnham Green / Chiswick"),
+    StationHub("Gunnersbury", 51.4915, -0.2754, ("District", "Mildmay Overground"), 0.92, "Gunnersbury / Chiswick"),
+    StationHub("Chiswick Park", 51.4946, -0.2678, ("District",), 0.88, "Chiswick Park"),
+    StationHub("Goldhawk Road", 51.5018, -0.2267, ("H&C", "Circle"), 0.88, "Shepherd's Bush / Brackenbury"),
+    StationHub("Shepherd's Bush Market", 51.5058, -0.2265, ("H&C", "Circle"), 0.88, "Shepherd's Bush"),
+    StationHub("Fulham Broadway", 51.4804, -0.1950, ("District",), 0.90, "Fulham / West Brompton"),
+    StationHub("Acton Town", 51.5028, -0.2801, ("District", "Piccadilly"), 0.92, "Acton / Ealing"),
+    StationHub("Ealing Common", 51.5101, -0.2882, ("District", "Piccadilly"), 0.92, "Ealing Common"),
+    StationHub("Kensington (Olympia)", 51.4983, -0.2106, ("Mildmay Overground", "District"), 0.88, "Olympia / Brook Green"),
+    StationHub("Holland Park", 51.5072, -0.2056, ("Central",), 0.92, "Holland Park / Shepherd's Bush"),
+)
+
+# Verified coordinates (via postcodes.io) for live TfL journey planner
+DESTINATIONS: Dict[str, Tuple[float, float, str]] = {
+    "imperial": (51.4993, -0.1792, "0900"),      # Imperial College London (SW7 2AZ)
+    "bushey": (51.6452, -0.3858, "0900"),        # Bushey Station (WD19 4ST)
+    "ko": (51.5256, -0.0484, "1830"),            # KO Combat Academy (E1 4ET)
+    "los_banditos": (51.5235, -0.2174, "1830"),  # Los Banditos BJJ (W10 6BS)
+}
+
+# Approximate monthly Band E council tax (full 100% rate — 2 students + 2 non-students)
+# Used when a listing doesn't specify exact council tax.
+BOROUGH_MONTHLY_COUNCIL_TAX: Dict[str, int] = {
+    "Hammersmith and Fulham": 165,
+    "Wandsworth": 115,
+    "Westminster": 120,
+    "Kensington and Chelsea": 185,
+    "Ealing": 235,
+    "Hounslow": 225,
+    "Brent": 240,
+    "Richmond upon Thames": 250,
+}
+DEFAULT_MONTHLY_COUNCIL_TAX = 210
+
+# Monthly utility estimates (gas, electricity, water, fibre broadband)
+ESTIMATED_MONTHLY_UTILITIES: Dict[int, int] = {
+    4: 350,
+    5: 420,
+}
+
+# Amortised monthly furnishing adjustment for unfurnished houses (~£900 upfront / 12m)
+UNFURNISHED_MONTHLY_ADJUSTMENT = 75
+
+# Bills-included total monthly budget bands (ideal_max, hard_max)
+BUDGET_INCL_BILLS: Dict[int, Tuple[int, int]] = {
+    4: (4300, 4450),  # Ideal <= £4,300 (1200+1100+1000+1000), gem ceiling ~£4,400-4,450
+    5: (5300, 5450),  # Ideal <= £5,300 (1200+1100+3*1000), gem ceiling ~£5,400-5,450
+}
+
+# Known desirable quiet residential pockets (small boost/confirmation)
+QUIET_POCKET_KEYWORDS: Tuple[str, ...] = (
+    "brook green",
+    "brackenbury",
+    "ravenscourt",
+    "barons court",
+    "stamford brook",
+    "chiswick",
+    "turnham green",
+    "gunnersbury",
+    "holland park",
+    "askew",
+    "wendell park",
+    "ealing green",
+    "haven green",
+    "pitshanger",
+    "brompton",
+    "parsons green",
+    "walham green",
+)
+
+# Known noisy arterial corridors (extra flag alongside OSM road check)
+NOISY_ROAD_KEYWORDS: Tuple[str, ...] = (
+    "uxbridge road",
+    "talgarth road",
+    "westway",
+    "hammersmith broadway",
+    "great west road",
+    "chiswick high road",
+    "earl's court road",
+    "earls court road",
+    "north end road",
+    "shepherd's bush green",
+    "shepherds bush green",
+    "goldhawk road",
+    "king street",
+    "lillie road",
+    "cromwell road",
+)
+
+
+@dataclass
+class Settings:
+    telegram_bot_token: str = field(default_factory=lambda: os.getenv("TELEGRAM_BOT_TOKEN", "").strip())
+    telegram_chat_id: str = field(default_factory=lambda: os.getenv("TELEGRAM_CHAT_ID", "").strip())
+    gemini_api_key: str = field(default_factory=lambda: os.getenv("GEMINI_API_KEY", "").strip())
+    gemini_model: str = field(default_factory=lambda: os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip())
+    tfl_app_key: str = field(default_factory=lambda: os.getenv("TFL_APP_KEY", "").strip())
+
+    gmail_address: str = field(default_factory=lambda: os.getenv("GMAIL_ADDRESS", "").strip())
+    gmail_app_password: str = field(default_factory=lambda: os.getenv("GMAIL_APP_PASSWORD", "").replace(" ", "").strip())
+    imap_poll_seconds: int = field(default_factory=lambda: int(os.getenv("IMAP_POLL_SECONDS", "60")))
+    outreach_auto_send: bool = field(default_factory=lambda: os.getenv("OUTREACH_AUTO_SEND", "false").lower() == "true")
+    housemate_cc_emails: List[str] = field(
+        default_factory=lambda: [
+            e.strip() for e in os.getenv("HOUSEMATE_CC_EMAILS", "").split(",") if e.strip()
+        ]
+    )
+
+    google_sheet_id: str = field(default_factory=lambda: os.getenv("GOOGLE_SHEET_ID", "").strip())
+    google_service_account_json: str = field(default_factory=lambda: os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip())
+    google_service_account_file: str = field(default_factory=lambda: os.getenv("GOOGLE_SERVICE_ACCOUNT_FILE", "service_account.json").strip())
+    google_sheets_webhook_url: str = field(default_factory=lambda: os.getenv("GOOGLE_SHEETS_WEBHOOK_URL", "").strip())
+    google_sheets_webhook_secret: str = field(default_factory=lambda: os.getenv("GOOGLE_SHEETS_WEBHOOK_SECRET", "").strip())
+
+    group_intro_name: str = field(default_factory=lambda: os.getenv("GROUP_INTRO_NAME", "Horia & housemates").strip())
+    group_tenant_profile: str = field(
+        default_factory=lambda: os.getenv(
+            "GROUP_TENANT_PROFILE",
+            "Four tidy, reliable tenants (two Imperial College postgraduate students and two young professionals) "
+            "currently living in Chiswick W4, looking for a long-term 12+ month tenancy.",
+        ).strip()
+    )
+    target_move_in_date: date = field(
+        default_factory=lambda: date.fromisoformat(os.getenv("TARGET_MOVE_IN_DATE", "2027-02-22"))
+    )
+    move_out_deadline: date = field(
+        default_factory=lambda: date.fromisoformat(os.getenv("MOVE_OUT_DEADLINE", "2027-02-28"))
+    )
+    move_in_grace_days: int = field(default_factory=lambda: int(os.getenv("MOVE_IN_GRACE_DAYS", "7")))
+
+    instant_alert_threshold: int = field(default_factory=lambda: int(os.getenv("INSTANT_ALERT_THRESHOLD", "75")))
+    digest_threshold: int = field(default_factory=lambda: int(os.getenv("DIGEST_THRESHOLD", "60")))
+    vote_approval_threshold: int = field(default_factory=lambda: int(os.getenv("VOTE_APPROVAL_THRESHOLD", "2")))
+    max_photos_for_vision: int = field(default_factory=lambda: int(os.getenv("MAX_PHOTOS_FOR_VISION", "12")))
+    db_path: str = field(default_factory=lambda: os.getenv("DB_PATH", "data/house_hunter.db").strip())
+    digest_hour_utc: int = field(default_factory=lambda: int(os.getenv("DIGEST_HOUR_UTC", "20")))
+    port: int = field(default_factory=lambda: int(os.getenv("PORT", "8080")))
+
+
+def load_settings() -> Settings:
+    return Settings()
