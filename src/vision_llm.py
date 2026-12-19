@@ -132,6 +132,21 @@ class VisionReviewer:
             fetched = await asyncio.gather(*[_fetch_image_b64(client, u) for u in image_urls])
             images = [img for img in fetched if img is not None]
 
+            # Keep total inline base64 payload strictly under 16 MB (always allowing at least 1 image)
+            max_total_b64_bytes = 16 * 1024 * 1024
+            used_b64 = 0
+            image_parts: List[Dict] = []
+            for mime, b64 in images:
+                if used_b64 + len(b64) > max_total_b64_bytes and image_parts:
+                    logger.info(
+                        "Reached 16 MB inline image budget after %d/%d photos — skipping remaining.",
+                        len(image_parts),
+                        len(images),
+                    )
+                    break
+                image_parts.append({"inline_data": {"mime_type": mime, "data": b64}})
+                used_b64 += len(b64)
+
             listing_summary = (
                 f"Title: {listing.title}\n"
                 f"Address: {listing.address}\n"
@@ -142,25 +157,10 @@ class VisionReviewer:
                 f"Available: {listing.available_raw or listing.available_from or 'Unknown'}\n"
                 f"Key Features: {', '.join(listing.key_features) or 'None listed'}\n"
                 f"Description:\n{listing.description[:4000]}\n"
-                f"Images attached: {len(images)} (floorplans prioritised first)."
+                f"Images attached: {len(image_parts)} (floorplans prioritised first)."
             )
 
-            parts: List[Dict] = [{"text": listing_summary}]
-            # Keep total inline base64 payload comfortably under 16 MB (safe even under a 20 MB API cap)
-            max_total_b64_bytes = 16 * 1024 * 1024
-            used_b64 = 0
-            attached = 0
-            for mime, b64 in images:
-                if used_b64 + len(b64) > max_total_b64_bytes and attached >= 4:
-                    logger.info(
-                        "Reached 16 MB inline image budget after %d/%d photos — skipping remaining.",
-                        attached,
-                        len(images),
-                    )
-                    break
-                parts.append({"inline_data": {"mime_type": mime, "data": b64}})
-                used_b64 += len(b64)
-                attached += 1
+            parts: List[Dict] = [{"text": listing_summary}] + image_parts
 
             payload = {
                 "system_instruction": {"parts": [{"text": VISION_SYSTEM_PROMPT}]},
