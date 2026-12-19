@@ -71,19 +71,11 @@ def format_alert_html(item: ProcessedListing, votes: Optional[Dict[str, List[str
     )
     move_in = l.available_from.strftime("%d %b %Y") if l.available_from else (l.available_raw or "TBC")
 
-    def _c(key: str, label: str) -> str:
-        ci = e.commutes.get(key)
-        if not ci or ci.minutes is None:
-            return f"{label}: N/A"
-        return f"{label}: <b>{ci.minutes}m</b>"
-
-    commute_line = " · ".join(
-        [
-            _c("imperial", "Imperial"),
-            _c("bushey", "Bushey"),
-            _c("ko", "KO"),
-            _c("los_banditos", "Los Banditos"),
-        ]
+    imp = e.commutes.get("imperial")
+    commute_line = (
+        f"Imperial: <b>{imp.minutes}m</b>"
+        if imp and imp.minutes is not None
+        else "Imperial: N/A"
     )
 
     lines = [
@@ -267,16 +259,11 @@ class HouseHunterBot:
             else _esc(e.borough or l.postcode or "West London")
         )
 
-        def _c(key: str, label: str) -> str:
-            ci = e.commutes.get(key)
-            return f"{label}: <b>{ci.minutes}m</b>" if ci and ci.minutes is not None else f"{label}: N/A"
-
-        commute_line = " · ".join(
-            [
-                _c("imperial", "Imperial"),
-                _c("ko", "KO"),
-                _c("los_banditos", "Los Banditos"),
-            ]
+        imp = e.commutes.get("imperial")
+        commute_line = (
+            f"Imperial: <b>{imp.minutes}m</b>"
+            if imp and imp.minutes is not None
+            else "Imperial: N/A"
         )
         votes = self.storage.get_votes(item.fingerprint)
         msg = (

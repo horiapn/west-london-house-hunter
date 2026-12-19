@@ -151,30 +151,44 @@ class VisionReviewer:
                 },
             }
 
-            url = (
-                f"https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{self.settings.gemini_model}:generateContent"
-            )
-            try:
-                resp = await client.post(
-                    url,
-                    params={"key": self.settings.gemini_api_key},
-                    json=payload,
-                    timeout=60.0,
+            # Try primary model, then retry/fall back cleanly on transient 503/429 spikes
+            candidate_models = [self.settings.gemini_model]
+            for fb in ("gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-flash-latest"):
+                if fb not in candidate_models:
+                    candidate_models.append(fb)
+
+            for attempt_idx, model_name in enumerate(candidate_models):
+                url = (
+                    f"https://generativelanguage.googleapis.com/v1beta/models/"
+                    f"{model_name}:generateContent"
                 )
-                if resp.status_code != 200:
-                    logger.error("Gemini API error %s: %s", resp.status_code, resp.text[:400])
-                    return _fallback_text_assessment(listing)
+                try:
+                    resp = await client.post(
+                        url,
+                        params={"key": self.settings.gemini_api_key},
+                        json=payload,
+                        timeout=60.0,
+                    )
+                    if resp.status_code == 200:
+                        body = resp.json()
+                        raw_text = body["candidates"][0]["content"]["parts"][0]["text"]
+                        parsed = json.loads(raw_text)
+                        return self._parse_json(parsed, model_used=model_name)
+                    if resp.status_code in (429, 500, 503):
+                        logger.warning(
+                            "Gemini %s transient HTTP %s — trying fallback...",
+                            model_name,
+                            resp.status_code,
+                        )
+                        await asyncio.sleep(1.5 * (attempt_idx + 1))
+                        continue
+                    logger.error("Gemini API error %s (%s): %s", resp.status_code, model_name, resp.text[:300])
+                except Exception as exc:
+                    logger.warning("Gemini Vision call failed on %s: %s", model_name, exc)
 
-                body = resp.json()
-                raw_text = body["candidates"][0]["content"]["parts"][0]["text"]
-                parsed = json.loads(raw_text)
-                return self._parse_json(parsed)
-            except Exception as exc:
-                logger.error("Gemini Vision review failed: %s", exc)
-                return _fallback_text_assessment(listing)
+            return _fallback_text_assessment(listing)
 
-    def _parse_json(self, d: Dict) -> VisionAssessment:
+    def _parse_json(self, d: Dict, model_used: Optional[str] = None) -> VisionAssessment:
         return VisionAssessment(
             natural_light_score=float(d.get("natural_light_score", 0.5)),
             ensuite_natural_light_confirmed=d.get("ensuite_natural_light_confirmed"),
@@ -197,5 +211,5 @@ class VisionReviewer:
             ask_agent_questions=list(d.get("ask_agent_questions") or [])[:4],
             red_flags=list(d.get("red_flags") or [])[:5],
             evidence_notes=list(d.get("evidence_notes") or [])[:6],
-            model_used=self.settings.gemini_model,
+            model_used=model_used or self.settings.gemini_model,
         )

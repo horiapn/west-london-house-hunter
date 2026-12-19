@@ -42,12 +42,9 @@ TARGET_HUBS: Tuple[StationHub, ...] = (
     StationHub("Holland Park", 51.5072, -0.2056, ("Central",), 0.92, "Holland Park / Shepherd's Bush"),
 )
 
-# Verified coordinates (via postcodes.io) for live TfL journey planner
+# Verified coordinates (via postcodes.io) for live TfL journey planner (info-only, not scored)
 DESTINATIONS: Dict[str, Tuple[float, float, str]] = {
     "imperial": (51.4993, -0.1792, "0900"),      # Imperial College London (SW7 2AZ)
-    "bushey": (51.6452, -0.3858, "0900"),        # Bushey Station (WD19 4ST)
-    "ko": (51.5256, -0.0484, "1830"),            # KO Combat Academy (E1 4ET)
-    "los_banditos": (51.5235, -0.2174, "1830"),  # Los Banditos BJJ (W10 6BS)
 }
 
 # Approximate monthly Band E council tax (full 100% rate — 2 students + 2 non-students)

@@ -32,8 +32,6 @@ HEADERS = [
     "Furnished",
     "Move-In",
     "Imperial (m)",
-    "KO (m)",
-    "Los Banditos (m)",
     "Honest Take",
     "Red Flags / Notes",
     "Agent Phone",
@@ -105,8 +103,6 @@ class SheetsSync:
             l.furnished_status,
             move_in,
             e.commutes.get("imperial").minutes if e.commutes.get("imperial") and e.commutes.get("imperial").minutes else "",
-            e.commutes.get("ko").minutes if e.commutes.get("ko") and e.commutes.get("ko").minutes else "",
-            e.commutes.get("los_banditos").minutes if e.commutes.get("los_banditos") and e.commutes.get("los_banditos").minutes else "",
             vis.honest_take,
             flags_str,
             l.agent_phone or "",
@@ -120,7 +116,7 @@ class SheetsSync:
 
         cell = ws.find(item.fingerprint, in_column=1)
         if cell:
-            ws.update(f"A{cell.row}:T{cell.row}", [row], value_input_option="USER_ENTERED")
+            ws.update(f"A{cell.row}:R{cell.row}", [row], value_input_option="USER_ENTERED")
         else:
             ws.append_row(row, value_input_option="USER_ENTERED")
 
