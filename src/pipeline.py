@@ -124,9 +124,20 @@ class ListingPipeline:
 
         if existing and not force:
             old_rent = existing.get("monthly_rent")
-            if old_rent and listing.monthly_rent and listing.monthly_rent < old_rent:
-                price_drop_from = old_rent
-                logger.info("Price drop detected for %s: £%s -> £%s", fp, old_rent, listing.monthly_rent)
+            same_url = (existing.get("url") or "").split("?")[0].rstrip("/") == listing.url.split("?")[0].rstrip("/")
+            if old_rent and listing.monthly_rent:
+                pct_diff = abs(listing.monthly_rent - old_rent) / max(1, old_rent)
+                if not same_url and pct_diff > 0.15:
+                    # Different rent by >15% on the same street is likely a different house, not a duplicate/drop
+                    import hashlib as _hashlib
+                    fp = _hashlib.sha256(f"{fp}|{listing.external_id or listing.url}".encode()).hexdigest()[:16]
+                    existing = None
+                elif listing.monthly_rent < old_rent:
+                    price_drop_from = old_rent
+                    logger.info("Price drop detected for %s: £%s -> £%s", fp, old_rent, listing.monthly_rent)
+                else:
+                    logger.info("Duplicate property across portals (%s) — skipping re-alert.", fp)
+                    return None
             else:
                 logger.info("Duplicate property across portals (%s) — skipping re-alert.", fp)
                 return None

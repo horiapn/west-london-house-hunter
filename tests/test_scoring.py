@@ -189,7 +189,7 @@ def test_loud_main_road_and_converted_lounge_penalties():
     assert noisy.tier_action != "instant_alert"
 
 
-def test_unknown_ensuite_split_and_distinct_street_fingerprints():
+def test_unknown_ensuite_split_and_cross_portal_fingerprints():
     from src.scoring import compute_suggested_room_split
     from src.storage import compute_fingerprint
 
@@ -197,9 +197,28 @@ def test_unknown_ensuite_split_and_distinct_street_fingerprints():
     assert "Ensuite" not in split_unknown
     assert sum(split_unknown.values()) == 4350
 
-    fp1 = compute_fingerprint(_great_listing(address="10 Sinclair Gardens, W14", postcode="W14 0AU"))
-    fp2 = compute_fingerprint(_great_listing(address="42 Addison Gardens, W14", postcode="W14 0AU"))
-    assert fp1 != fp2
+    # Same house formatted 4 different ways across Rightmove/Zoopla/OpenRent must match!
+    fp_a = compute_fingerprint(_great_listing(address="Sinclair Gardens, London W14", postcode="W14 0AU"))
+    fp_b = compute_fingerprint(_great_listing(address="Sinclair Gardens, Brook Green, London W14 0AU", postcode="W14 0AU"))
+    fp_c = compute_fingerprint(_great_listing(address="12 Sinclair Gardens, W14", postcode="W14"))
+    fp_d = compute_fingerprint(_great_listing(address="Sinclair Gardens, W14", postcode="W14"))
+    assert fp_a == fp_b == fp_c == fp_d
+
+    # Different street in the same outcode/postcode must get a distinct fingerprint
+    fp_other = compute_fingerprint(_great_listing(address="Masbro Road, London W14", postcode="W14 0LR"))
+    assert fp_other != fp_a
+
+
+def test_email_retry_exponential_backoff(tmp_path):
+    from src.storage import Storage
+
+    st = Storage(str(tmp_path / "test.db"))
+    assert st.should_retry_email_now("uid-1") is True
+    attempts, expired = st.record_email_retry("uid-1", max_hours=6.0)
+    assert attempts == 1
+    assert expired is False
+    # Backoff window (2 min) should defer immediate retry on the next 60s poll
+    assert st.should_retry_email_now("uid-1") is False
 
 
 def test_parsers_helpers():

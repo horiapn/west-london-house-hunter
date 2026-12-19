@@ -5,25 +5,46 @@ import json
 import os
 import re
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 
 from .models import Listing, ProcessedListing
 
 
 def compute_fingerprint(listing: Listing) -> str:
-    """Create a cross-portal dedup fingerprint using normalized postcode + street + bedrooms."""
-    pc = re.sub(r"\s+", "", (listing.postcode or "").upper())
-    addr = re.sub(r"[^a-z0-9]+", " ", (listing.address or "").lower()).strip()
-    stop = {"london", "uk", "flat", "house", "road", "rd", "street", "st", "avenue", "ave", "lane", "close", "gardens"}
-    tokens = [t for t in addr.split() if t not in stop and not re.match(r"^(w|sw|nw)\d", t)]
-    street_key = " ".join(tokens[:2])
-    if len(pc) >= 5 and street_key:
-        key_part = f"{pc}|{street_key}"
-    elif len(pc) >= 5:
-        key_part = pc
+    """
+    Cross-portal dedup fingerprint using outcode + street name (before first comma,
+    numbers & street-type suffixes stripped) + bedrooms.
+    Matches 'Sinclair Gardens, London W14' (W14 0AU), '12 Sinclair Gardens, W14' (W14),
+    and 'Sinclair Gardens, Brook Green, London W14 0AU' while keeping different streets distinct.
+    """
+    pc_raw = (listing.postcode or "").strip().upper()
+    m_out = re.match(r"^([A-Z]{1,2}\d[A-Z\d]?)", pc_raw)
+    outcode = m_out.group(1) if m_out else ""
+    if not outcode:
+        m_addr_out = re.search(r"\b([A-Z]{1,2}\d[A-Z\d]?)\b", (listing.address or "").upper())
+        outcode = m_addr_out.group(1) if m_addr_out else ""
+
+    first_part = (listing.address or "").split(",")[0].lower()
+    # Strip flat/apartment prefixes and leading/standalone numbers (e.g. "Flat 2 12 Sinclair Gardens")
+    first_part = re.sub(r"\b(?:flat|apt|apartment|unit|house|room)\s*\d+[a-z]?\b", " ", first_part)
+    first_part = re.sub(r"\b\d+[a-z]?\b", " ", first_part)
+    tokens = re.findall(r"[a-z]+", first_part)
+    suffixes = {
+        "road", "rd", "street", "st", "avenue", "ave", "lane", "ln", "close", "cl",
+        "gardens", "gdns", "drive", "dr", "way", "place", "pl", "square", "sq",
+        "crescent", "cres", "terrace", "ter", "grove", "court", "ct", "mews", "park",
+        "london", "uk",
+    }
+    street_tokens = [t for t in tokens if t not in suffixes]
+    street_key = " ".join(street_tokens[:3])
+
+    if outcode and street_key:
+        key_part = f"{outcode}|{street_key}"
     elif street_key:
         key_part = street_key
+    elif outcode:
+        key_part = outcode
     else:
         key_part = listing.url.lower().split("?")[0]
     raw = f"{key_part}|beds={listing.bedrooms or 0}"
@@ -92,28 +113,67 @@ class Storage:
                 CREATE TABLE IF NOT EXISTS email_retries (
                     message_uid TEXT PRIMARY KEY,
                     attempts INTEGER NOT NULL DEFAULT 0,
-                    last_attempt_at TEXT NOT NULL
+                    first_attempt_at TEXT NOT NULL,
+                    next_retry_at TEXT NOT NULL
                 );
                 """
             )
+            # Migrate older schema cleanly if first_attempt_at column is missing
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(email_retries)").fetchall()}
+            if "first_attempt_at" not in cols:
+                conn.execute("DROP TABLE email_retries")
+                conn.execute(
+                    """
+                    CREATE TABLE email_retries (
+                        message_uid TEXT PRIMARY KEY,
+                        attempts INTEGER NOT NULL DEFAULT 0,
+                        first_attempt_at TEXT NOT NULL,
+                        next_retry_at TEXT NOT NULL
+                    )
+                    """
+                )
 
-    def increment_email_retry(self, message_uid: str) -> int:
-        now = datetime.utcnow().isoformat()
+    def should_retry_email_now(self, message_uid: str) -> bool:
         with self._connect() as conn:
+            row = conn.execute(
+                "SELECT next_retry_at FROM email_retries WHERE message_uid = ?", (message_uid,)
+            ).fetchone()
+            if not row:
+                return True
+            return datetime.utcnow() >= datetime.fromisoformat(row["next_retry_at"])
+
+    def record_email_retry(self, message_uid: str, max_hours: float = 6.0) -> Tuple[int, bool]:
+        """
+        Record a transient failure with exponential backoff (2m, 5m, 15m, 30m, 60m).
+        Returns (attempts, expired) where expired=True once max_hours have elapsed.
+        """
+        now = datetime.utcnow()
+        backoff_mins = (2, 5, 15, 30, 60)
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT attempts, first_attempt_at FROM email_retries WHERE message_uid = ?",
+                (message_uid,),
+            ).fetchone()
+            if row:
+                attempts = int(row["attempts"]) + 1
+                first_at = datetime.fromisoformat(row["first_attempt_at"])
+            else:
+                attempts = 1
+                first_at = now
+            delay = backoff_mins[min(attempts - 1, len(backoff_mins) - 1)]
+            next_at = now + timedelta(minutes=delay)
             conn.execute(
                 """
-                INSERT INTO email_retries (message_uid, attempts, last_attempt_at)
-                VALUES (?, 1, ?)
+                INSERT INTO email_retries (message_uid, attempts, first_attempt_at, next_retry_at)
+                VALUES (?, ?, ?, ?)
                 ON CONFLICT(message_uid) DO UPDATE SET
-                    attempts = attempts + 1,
-                    last_attempt_at = excluded.last_attempt_at
+                    attempts = excluded.attempts,
+                    next_retry_at = excluded.next_retry_at
                 """,
-                (message_uid, now),
+                (message_uid, attempts, first_at.isoformat(), next_at.isoformat()),
             )
-            row = conn.execute(
-                "SELECT attempts FROM email_retries WHERE message_uid = ?", (message_uid,)
-            ).fetchone()
-            return int(row["attempts"]) if row else 1
+            expired = (now - first_at) >= timedelta(hours=max_hours)
+            return attempts, expired
 
     def is_email_processed(self, message_uid: str) -> bool:
         with self._connect() as conn:

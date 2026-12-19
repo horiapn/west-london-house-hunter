@@ -110,8 +110,10 @@ class EmailAlertWatcher:
         try:
             mail.login(self.settings.gmail_address, self.settings.gmail_app_password)
             mail.select("INBOX")
+            # Search SINCE (not UNSEEN) so reading an email on your phone never hides it from the bot!
+            # SQLite seen_emails prevents double-processing.
             since_str = (date.today() - timedelta(days=3)).strftime("%d-%b-%Y")
-            status, data = mail.uid("search", None, f"(UNSEEN SINCE {since_str})")
+            status, data = mail.uid("search", None, f"(SINCE {since_str})")
             if status != "OK" or not data or not data[0]:
                 return []
 
@@ -119,8 +121,8 @@ class EmailAlertWatcher:
             for uid_bytes in uids:
                 uid = uid_bytes.decode("ascii")
                 if self.storage.is_email_processed(uid):
-                    # Ensure already-processed emails don't linger unread in Gmail
-                    mail.uid("store", uid_bytes, "+FLAGS", "(\\Seen)")
+                    continue
+                if not self.storage.should_retry_email_now(uid):
                     continue
 
                 st, msg_data = mail.uid("fetch", uid_bytes, "(BODY.PEEK[])")
