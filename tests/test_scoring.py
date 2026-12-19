@@ -233,18 +233,24 @@ def test_generic_parser_lazy_images_srcset_cdn_and_floorplan():
     <html><body>
       <h1>4 bedroom terraced house in Brook Green, W14 0AU</h1>
       <p>£3,800 pcm · 2 bathrooms · Available 20 February 2027</p>
-      <img src="data:image/gif;base64,R0lGODlhAQAB" data-src="https://images.onthemarket.com/properties/123/img1" alt="Lounge" />
-      <img srcset="https://lid.zoocdn.com/354/255/a.jpg 354w, https://lid.zoocdn.com/1024/768/a.jpg 1024w" alt="Kitchen" />
-      <img src="https://images.onthemarket.com/properties/123/FLP_01.png" alt="Property Floorplan" />
+      <img src="data:image/gif;base64,R0lGODlhAQAB" data-src="https://images.onthemarket.com/properties/1234567/img1" alt="Lounge" />
+      <img srcset="https://images.onthemarket.com/properties/1234567/a.jpg 354w, https://images.onthemarket.com/properties/1234567/a_hi.jpg 1024w" alt="Kitchen" />
+      <img src="https://images.onthemarket.com/properties/1234567/hash_xflpx_room.jpg" alt="Bedroom 1" />
+      <img src="https://images.onthemarket.com/properties/1234567/FLP_01.png" alt="Property Floorplan" />
+      <img src="https://images.onthemarket.com/properties/9999999/other_house.jpg" alt="Similar property" />
       <img src="https://example.com/static/logo.png" alt="Logo" />
     </body></html>
     """
     listing = ListingScraper().parse_html("https://www.onthemarket.com/details/1234567/", html)
     assert listing.monthly_rent == 3800
     assert listing.bedrooms == 4
-    assert "https://images.onthemarket.com/properties/123/img1" in listing.photo_urls
-    assert "https://lid.zoocdn.com/1024/768/a.jpg" in listing.photo_urls
-    assert listing.floorplan_urls == ["https://images.onthemarket.com/properties/123/FLP_01.png"]
+    assert "https://images.onthemarket.com/properties/1234567/img1" in listing.photo_urls
+    assert "https://images.onthemarket.com/properties/1234567/a_hi.jpg" in listing.photo_urls
+    # Random hash containing 'flp' must stay a normal photo, not a floorplan
+    assert "https://images.onthemarket.com/properties/1234567/hash_xflpx_room.jpg" in listing.photo_urls
+    # Similar-property thumbnail from another ID (9999999) must be filtered out
+    assert all("9999999" not in u for u in listing.photo_urls)
+    assert listing.floorplan_urls == ["https://images.onthemarket.com/properties/1234567/FLP_01.png"]
     assert all("logo" not in u for u in listing.photo_urls)
 
 

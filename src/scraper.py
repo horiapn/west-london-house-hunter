@@ -514,6 +514,7 @@ class ListingScraper:
         floorplans: List[str] = []
         cdn_hints = ("onthemarket", "zoocdn", "rightmove", "openrent", "cloudfront", "cloudinary", "imgix")
         skip_hints = ("logo", "icon", "avatar", "sprite", "badge", ".svg", "tracking", "pixel")
+        flp_re = re.compile(r"(?:floor[-_\s]?plan|(?:^|[^a-z0-9])flp(?:[^a-z0-9]|$))", re.IGNORECASE)
 
         for img in soup.find_all("img"):
             u = self._best_img_url(img)
@@ -527,15 +528,29 @@ class ListingScraper:
             is_known_cdn = any(h in low for h in cdn_hints)
             if not (has_img_ext or is_known_cdn):
                 continue
-            if any(k in low or k in alt for k in ("floorplan", "floor-plan", "floor_plan", "flp")):
+            if flp_re.search(low) or flp_re.search(alt):
                 floorplans.append(u)
             else:
                 photos.append(u)
 
+        photos = list(dict.fromkeys(photos))
+        floorplans = list(dict.fromkeys(floorplans))
+
+        # Avoid pulling "Similar properties" thumbnails at bottom of page when listing ID is in CDN URLs
+        m_id = re.search(r"/(\d{5,12})(?:[/?#]|$)", url)
+        if m_id:
+            lid = m_id.group(1)
+            matching_photos = [u for u in photos if lid in u]
+            if len(matching_photos) >= 3:
+                photos = matching_photos
+            matching_fps = [u for u in floorplans if lid in u]
+            if matching_fps:
+                floorplans = matching_fps
+
         return Listing(
             url=url,
             portal=portal,
-            external_id="",
+            external_id=m_id.group(1) if m_id else "",
             title=title[:180],
             address=title[:180],
             postcode=m_pc.group(1).upper() if m_pc else None,
@@ -546,8 +561,8 @@ class ListingScraper:
             furnished_status=normalize_furnished(text[:2500]),
             available_from=parse_uk_date(text[:2500]),
             description=text[:4000],
-            photo_urls=list(dict.fromkeys(photos))[:40],
-            floorplan_urls=list(dict.fromkeys(floorplans))[:4],
+            photo_urls=photos[:40],
+            floorplan_urls=floorplans[:4],
             agent_phone=self._extract_phone(text[:3000]),
             agent_email=self._extract_email(text[:3000]),
         )

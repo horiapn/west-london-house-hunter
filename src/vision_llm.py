@@ -146,8 +146,21 @@ class VisionReviewer:
             )
 
             parts: List[Dict] = [{"text": listing_summary}]
+            # Keep total inline base64 payload comfortably under 16 MB (safe even under a 20 MB API cap)
+            max_total_b64_bytes = 16 * 1024 * 1024
+            used_b64 = 0
+            attached = 0
             for mime, b64 in images:
+                if used_b64 + len(b64) > max_total_b64_bytes and attached >= 4:
+                    logger.info(
+                        "Reached 16 MB inline image budget after %d/%d photos — skipping remaining.",
+                        attached,
+                        len(images),
+                    )
+                    break
                 parts.append({"inline_data": {"mime_type": mime, "data": b64}})
+                used_b64 += len(b64)
+                attached += 1
 
             payload = {
                 "system_instruction": {"parts": [{"text": VISION_SYSTEM_PROMPT}]},
