@@ -50,13 +50,18 @@ async def _fetch_image_b64(
 ) -> Optional[Tuple[str, str]]:
     try:
         resp = await client.get(url, timeout=12.0, follow_redirects=True)
-        if resp.status_code != 200 or len(resp.content) > 5_000_000:
+        if resp.status_code != 200:
+            logger.debug("Skipped image (HTTP %s): %s", resp.status_code, url[:80])
+            return None
+        if len(resp.content) > 5_000_000:
+            logger.debug("Skipped oversized image (%d bytes): %s", len(resp.content), url[:80])
             return None
         ctype = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip().lower()
         if not ctype.startswith("image/"):
             return None
         return ctype, base64.b64encode(resp.content).decode("ascii")
-    except Exception:
+    except Exception as exc:
+        logger.debug("Image download failed (%s): %s", exc, url[:80])
         return None
 
 
@@ -110,9 +115,9 @@ class VisionReviewer:
             logger.warning("GEMINI_API_KEY not set — using text-only fallback assessment.")
             return _fallback_text_assessment(listing)
 
-        # Always include floorplans first, then top N listing photos
+        # Always include floorplans first, then all listing photos up to max_photos_for_vision
         image_urls: List[str] = []
-        for u in listing.floorplan_urls[:2]:
+        for u in listing.floorplan_urls[:4]:
             if u not in image_urls:
                 image_urls.append(u)
         for u in listing.photo_urls:

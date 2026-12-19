@@ -459,6 +459,47 @@ class ListingScraper:
                 logger.debug("Zoopla __NEXT_DATA__ parse fallback: %s", exc)
         return None
 
+    def _best_img_url(self, img) -> Optional[str]:
+        """Prefer data-src, then largest srcset candidate, then src; skip data: URIs."""
+        candidates: List[str] = []
+        data_src = (img.get("data-src") or img.get("data-lazy-src") or "").strip()
+        if data_src and not data_src.startswith("data:"):
+            candidates.append(data_src)
+
+        srcset = (img.get("data-srcset") or img.get("srcset") or "").strip()
+        if srcset:
+            best_url = ""
+            best_w = -1
+            for entry in srcset.split(","):
+                parts = entry.strip().split()
+                if not parts:
+                    continue
+                u = parts[0]
+                if u.startswith("data:"):
+                    continue
+                w = 0
+                if len(parts) > 1 and parts[1].endswith(("w", "x")):
+                    try:
+                        w = int(float(parts[1][:-1]) * (1000 if parts[1].endswith("x") else 1))
+                    except ValueError:
+                        w = 0
+                if w >= best_w:
+                    best_w = w
+                    best_url = u
+            if best_url:
+                candidates.append(best_url)
+
+        src = (img.get("src") or "").strip()
+        if src and not src.startswith("data:"):
+            candidates.append(src)
+
+        for u in candidates:
+            if u.startswith("//"):
+                u = "https:" + u
+            if u.startswith("http"):
+                return u
+        return None
+
     def _parse_generic(self, url: str, portal: str, html: str) -> Listing:
         soup = BeautifulSoup(html, "html.parser")
         title = (soup.find("h1").get_text(" ", strip=True) if soup.find("h1") else "") or (
@@ -469,11 +510,27 @@ class ListingScraper:
         m_baths = re.search(r"(\d)\s*(?:bath|bathroom)", text[:2000], re.IGNORECASE)
         m_pc = POSTCODE_RE.search(title + " " + text[:2500])
 
-        photos = []
+        photos: List[str] = []
+        floorplans: List[str] = []
+        cdn_hints = ("onthemarket", "zoocdn", "rightmove", "openrent", "cloudfront", "cloudinary", "imgix")
+        skip_hints = ("logo", "icon", "avatar", "sprite", "badge", ".svg", "tracking", "pixel")
+
         for img in soup.find_all("img"):
-            src = img.get("src") or img.get("data-src") or ""
-            if src.startswith("http") and any(ext in src.lower() for ext in (".jpg", ".jpeg", ".webp")):
-                photos.append(src)
+            u = self._best_img_url(img)
+            if not u:
+                continue
+            low = u.lower()
+            alt = (img.get("alt") or "").lower()
+            if any(bad in low for bad in skip_hints):
+                continue
+            has_img_ext = any(ext in low.split("?")[0] for ext in (".jpg", ".jpeg", ".png", ".webp"))
+            is_known_cdn = any(h in low for h in cdn_hints)
+            if not (has_img_ext or is_known_cdn):
+                continue
+            if any(k in low or k in alt for k in ("floorplan", "floor-plan", "floor_plan", "flp")):
+                floorplans.append(u)
+            else:
+                photos.append(u)
 
         return Listing(
             url=url,
@@ -490,6 +547,7 @@ class ListingScraper:
             available_from=parse_uk_date(text[:2500]),
             description=text[:4000],
             photo_urls=list(dict.fromkeys(photos))[:40],
+            floorplan_urls=list(dict.fromkeys(floorplans))[:4],
             agent_phone=self._extract_phone(text[:3000]),
             agent_email=self._extract_email(text[:3000]),
         )

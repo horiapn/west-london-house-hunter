@@ -172,12 +172,13 @@ class HouseHunterBot:
             logger.warning("TELEGRAM_CHAT_ID not set — cannot send alert.")
             return
 
-        # Send all listing photos + floorplans in clean Telegram albums (max 10 per album, cap 30)
+        # Send a crisp 4-photo preview (floorplan first + top 3 photos) so Telegram stays clean
+        # (Gemini Vision still inspects ALL photos up to MAX_PHOTOS_FOR_VISION=30!)
         media_urls: List[str] = []
-        for u in item.listing.floorplan_urls + item.listing.photo_urls:
+        for u in item.listing.floorplan_urls[:1] + item.listing.photo_urls:
             if u not in media_urls:
                 media_urls.append(u)
-            if len(media_urls) >= 30:
+            if len(media_urls) >= 4:
                 break
 
         if len(media_urls) == 1:
@@ -185,19 +186,14 @@ class HouseHunterBot:
                 await self.app.bot.send_photo(chat_id=target_chat, photo=media_urls[0])
             except Exception as exc:
                 logger.debug("Single photo send failed (non-fatal): %s", exc)
-        else:
-            for i in range(0, len(media_urls), 10):
-                chunk = media_urls[i : i + 10]
-                try:
-                    if len(chunk) == 1:
-                        await self.app.bot.send_photo(chat_id=target_chat, photo=chunk[0])
-                    else:
-                        await self.app.bot.send_media_group(
-                            chat_id=target_chat,
-                            media=[InputMediaPhoto(media=u) for u in chunk],
-                        )
-                except Exception as exc:
-                    logger.debug("Media group chunk %d failed (non-fatal): %s", i // 10, exc)
+        elif len(media_urls) >= 2:
+            try:
+                await self.app.bot.send_media_group(
+                    chat_id=target_chat,
+                    media=[InputMediaPhoto(media=u) for u in media_urls],
+                )
+            except Exception as exc:
+                logger.debug("Media group send failed (non-fatal): %s", exc)
 
         votes = self.storage.get_votes(item.fingerprint)
         msg_html = format_alert_html(item, votes=votes)
