@@ -489,7 +489,7 @@ class ListingScraper:
             furnished_status=normalize_furnished(text[:2500]),
             available_from=parse_uk_date(text[:2500]),
             description=text[:4000],
-            photo_urls=list(dict.fromkeys(photos))[:15],
+            photo_urls=list(dict.fromkeys(photos))[:40],
             agent_phone=self._extract_phone(text[:3000]),
             agent_email=self._extract_email(text[:3000]),
         )

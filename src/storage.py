@@ -33,6 +33,7 @@ def compute_fingerprint(listing: Listing) -> str:
 
     street_key = ""
     for part in (listing.address or "").lower().split(","):
+        part = part.replace("'", "").replace("\u2019", "")
         part = re.sub(r"\b(?:flat|apt|apartment|unit|house|room)\s*\d+[a-z]?\b", " ", part)
         part = re.sub(r"\b\d+[a-z]?\b", " ", part)
         tokens = [t for t in re.findall(r"[a-z]+", part) if t not in {"london", "uk"}]

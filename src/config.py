@@ -182,7 +182,7 @@ class Settings:
     instant_alert_threshold: int = field(default_factory=lambda: int(os.getenv("INSTANT_ALERT_THRESHOLD", "75")))
     digest_threshold: int = field(default_factory=lambda: int(os.getenv("DIGEST_THRESHOLD", "60")))
     vote_approval_threshold: int = field(default_factory=lambda: int(os.getenv("VOTE_APPROVAL_THRESHOLD", "2")))
-    max_photos_for_vision: int = field(default_factory=lambda: int(os.getenv("MAX_PHOTOS_FOR_VISION", "12")))
+    max_photos_for_vision: int = field(default_factory=lambda: int(os.getenv("MAX_PHOTOS_FOR_VISION", "30")))
     db_path: str = field(default_factory=lambda: os.getenv("DB_PATH", "data/house_hunter.db").strip())
     digest_hour_utc: int = field(default_factory=lambda: int(os.getenv("DIGEST_HOUR_UTC", "20")))
     port: int = field(default_factory=lambda: int(os.getenv("PORT", "8080")))
