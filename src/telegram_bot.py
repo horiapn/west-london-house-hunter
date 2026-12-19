@@ -172,13 +172,13 @@ class HouseHunterBot:
             logger.warning("TELEGRAM_CHAT_ID not set — cannot send alert.")
             return
 
-        # Send a crisp 4-photo preview (floorplan first + top 3 photos) so Telegram stays clean
+        # Send a single neat 8-photo preview album (floorplan first + 7 photos; fits in one Telegram album)
         # (Gemini Vision still inspects ALL photos up to MAX_PHOTOS_FOR_VISION=30!)
         media_urls: List[str] = []
         for u in item.listing.floorplan_urls[:1] + item.listing.photo_urls:
             if u not in media_urls:
                 media_urls.append(u)
-            if len(media_urls) >= 4:
+            if len(media_urls) >= 8:
                 break
 
         if len(media_urls) == 1:
