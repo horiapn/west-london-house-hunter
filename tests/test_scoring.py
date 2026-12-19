@@ -117,7 +117,7 @@ def test_ealing_broadway_fairness_no_double_penalty():
 def test_far_walk_from_station_takes_big_hit():
     close = score_listing(_great_listing(), _great_enrichment(walk_to_hub_minutes=4.0), _great_vision(), _settings())
     far = score_listing(_great_listing(), _great_enrichment(walk_to_hub_minutes=14.0), _great_vision(), _settings())
-    assert close.station_and_commute_pts - far.station_and_commute_pts >= 13.5
+    assert close.station_and_commute_pts - far.station_and_commute_pts >= 15.5
 
 
 def test_unfurnished_cheaper_house_beats_pricier_furnished():

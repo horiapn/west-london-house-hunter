@@ -29,42 +29,29 @@ def compute_effective_monthly_cost(
 
 
 def _score_walk_and_hub(enrichment: EnrichmentData) -> float:
-    """14 pts max: Steep pedestrian walk curve × hub line quality."""
+    """16 pts max: Steep pedestrian walk curve × hub line quality (100% housemate-fair)."""
     walk = enrichment.walk_to_hub_minutes
     if walk is None:
-        return 6.0  # neutral fallback when geocoding fails
+        return 7.0  # neutral fallback when geocoding fails
 
     if walk <= 5.0:
-        base = 14.0
+        base = 16.0
     elif walk <= 8.0:
-        # 5m -> 14, 8m -> 10.5
-        base = 14.0 - ((walk - 5.0) / 3.0) * 3.5
+        # 5m -> 16, 8m -> 12.0
+        base = 16.0 - ((walk - 5.0) / 3.0) * 4.0
     elif walk <= 10.0:
-        # 8m -> 10.5, 10m -> 6.5
-        base = 10.5 - ((walk - 8.0) / 2.0) * 4.0
+        # 8m -> 12.0, 10m -> 7.5
+        base = 12.0 - ((walk - 8.0) / 2.0) * 4.5
     elif walk <= 12.0:
-        # 10m -> 6.5, 12m -> 2.0
-        base = 6.5 - ((walk - 10.0) / 2.0) * 4.5
+        # 10m -> 7.5, 12m -> 2.5
+        base = 7.5 - ((walk - 10.0) / 2.0) * 5.0
     elif walk <= 13.0:
-        base = 2.0 * (13.0 - walk)
+        base = 2.5 * (13.0 - walk)
     else:
         base = 0.0
 
     quality = _clamp(enrichment.nearest_hub_quality, 0.75, 1.0)
-    return round(_clamp(base * quality, 0.0, 14.0), 1)
-
-
-def _score_imperial_commute(enrichment: EnrichmentData) -> float:
-    """6 pts max: Fair weight so Imperial doesn't drown out housemates' priorities."""
-    info = enrichment.commutes.get("imperial")
-    if not info or info.minutes is None:
-        return 3.0
-    mins = info.minutes
-    if mins <= 25:
-        return 6.0
-    if mins >= 48:
-        return 0.0
-    return round(6.0 * (48.0 - mins) / (48.0 - 25.0), 1)
+    return round(_clamp(base * quality, 0.0, 16.0), 1)
 
 
 def _score_specs_and_appliances(listing: Listing, vision: VisionAssessment) -> float:
@@ -128,9 +115,9 @@ def _score_specs_and_appliances(listing: Listing, vision: VisionAssessment) -> f
 def _score_price_value(
     listing: Listing, effective_cost: Optional[int]
 ) -> Tuple[float, Optional[str]]:
-    """11 pts max based on Effective Monthly Cost vs bills-included target band."""
+    """15 pts max based on Effective Monthly Cost vs bills-included target band."""
     if effective_cost is None:
-        return 5.5, None
+        return 7.5, None
 
     beds = listing.bedrooms if listing.bedrooms in (4, 5) else 4
     ideal_max, hard_max = BUDGET_INCL_BILLS.get(beds, (4300, 4450))
@@ -139,17 +126,17 @@ def _score_price_value(
         return 0.0, f"Over hard budget cap (£{effective_cost:,}/mo eff. vs £{hard_max:,} max)"
 
     if effective_cost <= ideal_max - 250:
-        return 11.0, None
+        return 15.0, None
     if effective_cost <= ideal_max:
-        # Linear 9.0 -> 11.0
+        # Linear 12.0 -> 15.0
         ratio = (ideal_max - effective_cost) / 250.0
-        return round(9.0 + 2.0 * ratio, 1), None
+        return round(12.0 + 3.0 * ratio, 1), None
     if effective_cost <= hard_max:
-        # Ideal -> Hard ceiling: 9.0 -> 3.0
+        # Ideal -> Hard ceiling: 12.0 -> 4.0
         ratio = (hard_max - effective_cost) / max(1, (hard_max - ideal_max))
-        return round(3.0 + 6.0 * ratio, 1), None
+        return round(4.0 + 8.0 * ratio, 1), None
     # Slightly over hard_max (within £200 grace for negotiation)
-    return 1.0, None
+    return 1.5, None
 
 
 def _score_move_in(
@@ -197,13 +184,13 @@ def _score_move_in(
 
 
 def _score_street_and_neighbourhood(enrichment: EnrichmentData) -> Tuple[float, float, List[str]]:
-    """6 pts base + noise penalties for fronting loud main roads or rail tracks."""
-    pts = 4.0  # neutral residential default
+    """8 pts base + noise penalties for fronting loud main roads or rail tracks."""
+    pts = 5.5  # normal quiet residential side street
     penalties = 0.0
     reasons: List[str] = []
 
     if enrichment.quiet_pocket_match and not enrichment.on_loud_main_road:
-        pts = 6.0
+        pts = 8.0
     elif enrichment.on_loud_main_road or enrichment.near_railway_noise:
         pts = 1.0
 
@@ -250,32 +237,30 @@ def score_listing(
     if move_in_reject:
         hard_reject_reasons.append(move_in_reject)
 
-    # 2. Weighted Categories (sum = 100)
-    # Cat 1: Natural Light & Living Room (22 pts)
-    light_pts = round(_clamp(vision.natural_light_score, 0.0, 1.0) * 11.0, 1)
+    # 2. Weighted Categories (sum = 100, 100% housemate-fair)
+    # Cat 1: Natural Light & Living Room (18 pts = 9 + 9)
+    light_pts = round(_clamp(vision.natural_light_score, 0.0, 1.0) * 9.0, 1)
     if vision.ensuite_natural_light_confirmed is False:
         light_pts = max(0.0, round(light_pts - 2.0, 1))
-    living_pts = round(_clamp(vision.living_room_score, 0.0, 1.0) * 11.0, 1)
+    living_pts = round(_clamp(vision.living_room_score, 0.0, 1.0) * 9.0, 1)
     light_and_living_pts = round(light_pts + living_pts, 1)
 
-    # Cat 2: Short Walk to Best Stations & Commute (20 pts = 14 + 6)
-    walk_hub_pts = _score_walk_and_hub(enrichment)
-    imperial_pts = _score_imperial_commute(enrichment)
-    station_and_commute_pts = round(walk_hub_pts + imperial_pts, 1)
+    # Cat 2: Short Walk to Best Stations (16 pts; Imperial shown info-only)
+    station_and_commute_pts = _score_walk_and_hub(enrichment)
 
     # Cat 3: Must-Have Specs & Appliances (18 pts)
     specs_and_appliances_pts = _score_specs_and_appliances(listing, vision)
 
-    # Cat 4: Kitchen, Condition & Bedroom Fairness (14 pts = 5 + 5 + 4)
-    kitchen_pts = round(_clamp(vision.kitchen_quality_score, 0.0, 1.0) * 5.0, 1)
+    # Cat 4: Kitchen, Condition & Bedroom Fairness (16 pts = 6 + 5 + 4 + 1)
+    kitchen_pts = round(_clamp(vision.kitchen_quality_score, 0.0, 1.0) * 6.0, 1)
     finish_pts = round(_clamp(vision.finish_condition_score, 0.0, 1.0) * 5.0, 1)
-    fairness_pts = round(_clamp(vision.bedroom_fairness_score, 0.0, 1.0) * 3.0, 1)
+    fairness_pts = round(_clamp(vision.bedroom_fairness_score, 0.0, 1.0) * 4.0, 1)
     garden_pts = 1.0 if vision.has_garden_or_outdoor else 0.0
     kitchen_condition_layout_pts = round(kitchen_pts + finish_pts + fairness_pts + garden_pts, 1)
 
-    # Cat 5 & 6 already computed: price_pts (/11), move_in_pts (/9)
+    # Cat 5 & 6 already computed: price_pts (/15), move_in_pts (/9)
 
-    # Cat 7: Street Quietness & Neighbourhood (6 pts + noise penalties)
+    # Cat 7: Street Quietness & Neighbourhood (8 pts + noise penalties)
     street_pts, noise_penalties, noise_reasons = _score_street_and_neighbourhood(enrichment)
 
     # 3. Major Penalties

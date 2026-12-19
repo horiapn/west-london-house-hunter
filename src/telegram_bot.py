@@ -103,9 +103,9 @@ def format_alert_html(item: ProcessedListing, votes: Optional[Dict[str, List[str
 
     lines.append(
         f"\n<b>Score Breakdown:</b>\n"
-        f"• Light & Lounge: {s.light_and_living_pts}/22 · Station & Commute: {s.station_and_commute_pts}/20\n"
-        f"• Specs/Appliances: {s.specs_and_appliances_pts}/18 · Kitchen/Finish/Rooms: {s.kitchen_condition_layout_pts}/14\n"
-        f"• Price: {s.price_value_pts}/11 · Late-Feb Timing: {s.move_in_pts}/9 · Quiet Street: {s.street_quietness_pts}/6"
+        f"• Light & Lounge: {s.light_and_living_pts}/18 · Station Walk: {s.station_and_commute_pts}/16\n"
+        f"• Specs/Appliances: {s.specs_and_appliances_pts}/18 · Kitchen/Finish/Rooms: {s.kitchen_condition_layout_pts}/16\n"
+        f"• Price: {s.price_value_pts}/15 · Late-Feb Timing: {s.move_in_pts}/9 · Quiet Street: {s.street_quietness_pts}/8"
         + (f" · Penalties: {s.penalties:+.0f}" if s.penalties else "")
     )
 
