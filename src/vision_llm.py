@@ -35,7 +35,7 @@ Evaluate strictly against these criteria and return ONLY a valid JSON object mat
   "has_damp_or_poor_condition": true | false (true if visible mould, condensation, peeling paint, or grim condition),
   "is_whole_property": true | false (false if this is only renting 1-2 individual rooms in a house share / flatshare / student hall rather than the entire 4-5 bed property),
   "sharer_hmo_status": "allowed" | "no_sharers" | "unknown" ("no_sharers" if text says families only / no sharers / not HMO compliant),
-  "honest_take": string (blunt, practical 2-3 sentence opinion a savvy London friend would send in a group chat),
+  "honest_take": string (clear, warm, grounded 2-3 sentence assessment written like a thoughtful, observant friend helping a mixed group of 4 housemates — honest about real pros and trade-offs, natural personal tone, never slangy or 'laddy' and never addressing the group as 'lads'),
   "ask_agent_questions": [string, ...] (2-3 sharp practical questions based on what's missing or ambiguous, e.g. missing dryer photo, confirm HMO licence, Bedroom 4 size),
   "red_flags": [string, ...],
   "evidence_notes": [string, ...] (short bullets citing what you actually saw in photos/floorplan)
