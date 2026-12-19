@@ -271,8 +271,8 @@ def score_listing(
         summary_flags.append("⚠️ Early March (negotiate/bridge)")
 
     if vision.has_ensuite is False:
-        penalties -= 25.0
-        penalty_reasons.append("No ensuite bedroom detected (-25)")
+        penalties -= 10.0
+        penalty_reasons.append("No ensuite bedroom detected (-10)")
         summary_flags.append("❌ No ensuite")
     elif vision.has_ensuite is True:
         summary_flags.append("✅ Ensuite")
