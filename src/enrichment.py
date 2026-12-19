@@ -15,6 +15,7 @@ from .config import (
     ESTIMATED_MONTHLY_UTILITIES,
     NOISY_ROAD_KEYWORDS,
     QUIET_POCKET_KEYWORDS,
+    QUIET_POCKET_SECTORS,
     Settings,
     StationHub,
     TARGET_HUBS,
@@ -98,13 +99,18 @@ class Enricher:
             # 1. Geocode & borough via postcodes.io
             await self._geocode_postcodes_io(client, data)
 
-            # 2. Street-address-only checks for quiet pockets & noisy roads
-            # (Avoid matching marketing fluff like "close to Chiswick" or "near Goldhawk Road station")
+            # 2. Street-address + postcode-sector checks for quiet pockets & noisy roads
             addr_only = _street_address_only(listing.address)
             for pocket in QUIET_POCKET_KEYWORDS:
                 if pocket in addr_only:
                     data.quiet_pocket_match = pocket.title()
                     break
+            if not data.quiet_pocket_match and data.postcode:
+                # Match postcode sector e.g. "W14 0AU" -> "W14 0"
+                pc_norm = re.sub(r"\s+", " ", data.postcode.strip().upper())
+                m_sec = re.match(r"^([A-Z]{1,2}\d[A-Z\d]?\s+\d)", pc_norm)
+                if m_sec and m_sec.group(1) in QUIET_POCKET_SECTORS:
+                    data.quiet_pocket_match = QUIET_POCKET_SECTORS[m_sec.group(1)]
             for road in NOISY_ROAD_KEYWORDS:
                 if road in addr_only:
                     data.on_loud_main_road = True

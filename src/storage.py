@@ -12,13 +12,19 @@ from .models import Listing, ProcessedListing
 
 
 def compute_fingerprint(listing: Listing) -> str:
-    """Create a cross-portal dedup fingerprint using normalized postcode/address + bedrooms."""
+    """Create a cross-portal dedup fingerprint using normalized postcode + street + bedrooms."""
     pc = re.sub(r"\s+", "", (listing.postcode or "").upper())
     addr = re.sub(r"[^a-z0-9]+", " ", (listing.address or "").lower()).strip()
-    # Keep street name tokens (strip common suffixes and flat/house noise)
-    tokens = [t for t in addr.split() if t not in {"london", "uk", "flat", "house", "road", "rd", "street", "st"}]
-    key_part = pc if len(pc) >= 5 else " ".join(tokens[:4])
-    if not key_part:
+    stop = {"london", "uk", "flat", "house", "road", "rd", "street", "st", "avenue", "ave", "lane", "close", "gardens"}
+    tokens = [t for t in addr.split() if t not in stop and not re.match(r"^(w|sw|nw)\d", t)]
+    street_key = " ".join(tokens[:2])
+    if len(pc) >= 5 and street_key:
+        key_part = f"{pc}|{street_key}"
+    elif len(pc) >= 5:
+        key_part = pc
+    elif street_key:
+        key_part = street_key
+    else:
         key_part = listing.url.lower().split("?")[0]
     raw = f"{key_part}|beds={listing.bedrooms or 0}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
@@ -82,8 +88,32 @@ class Storage:
                     message_uid TEXT PRIMARY KEY,
                     processed_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS email_retries (
+                    message_uid TEXT PRIMARY KEY,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    last_attempt_at TEXT NOT NULL
+                );
                 """
             )
+
+    def increment_email_retry(self, message_uid: str) -> int:
+        now = datetime.utcnow().isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO email_retries (message_uid, attempts, last_attempt_at)
+                VALUES (?, 1, ?)
+                ON CONFLICT(message_uid) DO UPDATE SET
+                    attempts = attempts + 1,
+                    last_attempt_at = excluded.last_attempt_at
+                """,
+                (message_uid, now),
+            )
+            row = conn.execute(
+                "SELECT attempts FROM email_retries WHERE message_uid = ?", (message_uid,)
+            ).fetchone()
+            return int(row["attempts"]) if row else 1
 
     def is_email_processed(self, message_uid: str) -> bool:
         with self._connect() as conn:

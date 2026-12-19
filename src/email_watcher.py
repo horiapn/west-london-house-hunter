@@ -6,6 +6,7 @@ import imaplib
 import logging
 import re
 from dataclasses import dataclass
+from datetime import date, timedelta
 from email.message import Message
 from typing import Dict, List, Set, Tuple
 
@@ -109,14 +110,17 @@ class EmailAlertWatcher:
         try:
             mail.login(self.settings.gmail_address, self.settings.gmail_app_password)
             mail.select("INBOX")
-            status, data = mail.uid("search", None, "UNSEEN")
+            since_str = (date.today() - timedelta(days=3)).strftime("%d-%b-%Y")
+            status, data = mail.uid("search", None, f"(UNSEEN SINCE {since_str})")
             if status != "OK" or not data or not data[0]:
                 return []
 
             uids = data[0].split()
-            for uid_bytes in uids[-30:]:  # cap per cycle
+            for uid_bytes in uids:
                 uid = uid_bytes.decode("ascii")
                 if self.storage.is_email_processed(uid):
+                    # Ensure already-processed emails don't linger unread in Gmail
+                    mail.uid("store", uid_bytes, "+FLAGS", "(\\Seen)")
                     continue
 
                 st, msg_data = mail.uid("fetch", uid_bytes, "(BODY.PEEK[])")
@@ -145,16 +149,37 @@ class EmailAlertWatcher:
                         ]
                         results.append((uid, items))
                     else:
-                        # Non-listing portal email (welcome/newsletter): safe to mark processed immediately
+                        # Non-listing portal email (welcome/newsletter): safe to mark processed & seen immediately
                         self.storage.mark_email_processed(uid)
+                        mail.uid("store", uid_bytes, "+FLAGS", "(\\Seen)")
                 else:
                     self.storage.mark_email_processed(uid)
+                    mail.uid("store", uid_bytes, "+FLAGS", "(\\Seen)")
         finally:
             try:
                 mail.logout()
             except Exception:
                 pass
         return results
+
+    def _mark_seen_sync(self, uid: str) -> None:
+        if not self.is_configured():
+            return
+        mail = imaplib.IMAP4_SSL("imap.gmail.com", 993)
+        try:
+            mail.login(self.settings.gmail_address, self.settings.gmail_app_password)
+            mail.select("INBOX")
+            mail.uid("store", uid.encode("ascii"), "+FLAGS", "(\\Seen)")
+        except Exception as exc:
+            logger.debug("Could not mark IMAP uid %s seen: %s", uid, exc)
+        finally:
+            try:
+                mail.logout()
+            except Exception:
+                pass
+
+    async def mark_seen_on_server(self, uid: str) -> None:
+        await asyncio.to_thread(self._mark_seen_sync, uid)
 
     async def poll_new_batches(self) -> List[Tuple[str, List[AlertItem]]]:
         """Return (email_uid, [AlertItem, ...]) batches so caller marks UIDs processed AFTER scoring."""

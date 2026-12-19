@@ -155,17 +155,17 @@ def compute_suggested_room_split(
     if not effective_cost or bedrooms not in (4, 5):
         return {}
 
-    if has_ensuite is False:
-        # No ensuite: 1 larger double (+75), middle rooms (0), smaller room (-50)
-        offsets = [75, 0, 0, -50] if bedrooms == 4 else [75, 0, 0, 0, -50]
-        labels = ["Room 1 (Large)", "Room 2", "Room 3", "Room 4 (Small)"] if bedrooms == 4 else [
-            "Room 1 (Large)", "Room 2", "Room 3", "Room 4", "Room 5 (Small)"
-        ]
-    else:
+    if has_ensuite is True:
         # Ensuite (+225 over std / +150 over R2), R2 (+75), std (0), smaller room (-50)
         offsets = [225, 75, 0, -50] if bedrooms == 4 else [225, 75, 0, 0, -50]
         labels = ["Ensuite", "Room 2", "Room 3", "Room 4 (Small)"] if bedrooms == 4 else [
             "Ensuite", "Room 2", "Room 3", "Room 4", "Room 5 (Small)"
+        ]
+    else:
+        # No confirmed ensuite (False or None): avoid mislabelling a room as Ensuite
+        offsets = [75, 0, 0, -50] if bedrooms == 4 else [75, 0, 0, 0, -50]
+        labels = ["Room 1 (Large)", "Room 2", "Room 3", "Room 4 (Small)"] if bedrooms == 4 else [
+            "Room 1 (Large)", "Room 2", "Room 3", "Room 4", "Room 5 (Small)"
         ]
 
     base = (effective_cost - sum(offsets)) / bedrooms
@@ -345,8 +345,8 @@ def score_listing(
         summary_flags.append("✅ Ensuite")
 
     if vision.has_true_living_room is False:
-        penalties -= 20.0
-        penalty_reasons.append("No true separate living room / converted lounge (-20)")
+        penalties -= 10.0
+        penalty_reasons.append("No true separate living room / converted lounge (-10)")
         summary_flags.append("❌ No lounge")
     elif vision.has_true_living_room is True:
         summary_flags.append("✅ Separate lounge")
@@ -396,9 +396,9 @@ def score_listing(
     else:
         tier_action = "digest"
 
-    # 4. Identify top 3 biggest point losses for instant human context
+    # 4. Identify top 3 biggest point losses for instant human context (avoiding duplicate category+penalty lines)
     loss_candidates: List[Tuple[float, str]] = []
-    if 18.0 - light_and_living_pts >= 2.5:
+    if 18.0 - light_and_living_pts >= 2.5 and vision.has_true_living_room is not False:
         loss_candidates.append(
             (18.0 - light_and_living_pts, f"Light & lounge (−{18.0 - light_and_living_pts:.1f})")
         )
@@ -407,7 +407,7 @@ def score_listing(
         loss_candidates.append(
             (16.0 - station_and_commute_pts, f"Station walk ({walk_note}: −{16.0 - station_and_commute_pts:.1f})")
         )
-    if 18.0 - specs_and_appliances_pts >= 2.5:
+    if 18.0 - specs_and_appliances_pts >= 2.5 and vision.has_ensuite is not False:
         loss_candidates.append(
             (18.0 - specs_and_appliances_pts, f"Specs/appliances (−{18.0 - specs_and_appliances_pts:.1f})")
         )
@@ -421,14 +421,20 @@ def score_listing(
     if 9.0 - move_in_pts >= 2.5:
         avail_note = listing.available_from.strftime("%d %b") if listing.available_from else (listing.available_raw or "TBC")
         loss_candidates.append((9.0 - move_in_pts, f"Move-in ({avail_note}: −{9.0 - move_in_pts:.1f})"))
-    if 8.0 - street_pts >= 2.5:
+    if 8.0 - street_pts >= 2.5 and not (enrichment.on_loud_main_road or enrichment.near_railway_noise):
         loss_candidates.append((8.0 - street_pts, f"Street/area (−{8.0 - street_pts:.1f})"))
 
     for pr in penalty_reasons:
-        # Extract numeric magnitude e.g. "(-10)" -> 10.0 for sorting
         import re as _re
         m_pen = _re.search(r"\(-(\d+(?:\.\d+)?)\)", pr)
         mag = float(m_pen.group(1)) if m_pen else 10.0
+        # Combine effective category+penalty impact cleanly when sorting
+        if "No ensuite" in pr:
+            mag += (18.0 - specs_and_appliances_pts)
+        elif "No true separate living room" in pr:
+            mag += (18.0 - light_and_living_pts)
+        elif "Loud main road" in pr:
+            mag += (8.0 - street_pts)
         loss_candidates.append((mag, f"Penalty: {pr}"))
 
     loss_candidates.sort(key=lambda x: x[0], reverse=True)

@@ -125,9 +125,20 @@ async def email_poll_loop(
                         batch_had_transient_error = True
                         logger.exception("Failed processing URL %s: %s", alert.url, exc)
 
-                # Mark email processed ONLY after all URLs succeeded (avoids losing listings on transient errors)
+                # Mark email processed & \Seen after success, or after 5 failed attempts so bad emails don't loop forever
                 if not batch_had_transient_error:
                     storage.mark_email_processed(email_uid)
+                    await watcher.mark_seen_on_server(email_uid)
+                else:
+                    attempts = storage.increment_email_retry(email_uid)
+                    if attempts >= 5:
+                        logger.error(
+                            "Giving up on email UID %s after %d failed attempts — marking processed.",
+                            email_uid,
+                            attempts,
+                        )
+                        storage.mark_email_processed(email_uid)
+                        await watcher.mark_seen_on_server(email_uid)
         except Exception as exc:
             logger.exception("Email poll loop error: %s", exc)
 

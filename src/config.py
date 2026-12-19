@@ -77,7 +77,28 @@ BUDGET_INCL_BILLS: Dict[int, Tuple[int, int]] = {
     5: (5350, 5650),  # Ideal <= £5,350 (1250+1100+3*1000), gem stretch £5,650, hard reject > £5,850
 }
 
-# Known desirable quiet residential pockets (small boost/confirmation)
+# Proven quiet, leafy West London residential postcode sectors (checked only when NOT on a loud main road/rail)
+QUIET_POCKET_SECTORS: Dict[str, str] = {
+    "W14 0": "Brook Green",
+    "W14 9": "Barons Court / West Kensington",
+    "W6 0": "Brackenbury / Ravenscourt Park",
+    "W6 7": "Brook Green / Brackenbury",
+    "W6 9": "Hammersmith Riverside / Ravenscourt",
+    "W4 1": "Chiswick / Turnham Green",
+    "W4 2": "Chiswick / Bedford Park",
+    "W4 3": "Chiswick / Turnham Green",
+    "W4 4": "Chiswick / Gunnersbury",
+    "W4 5": "Chiswick / Gunnersbury",
+    "W5 2": "Haven Green / Ealing Broadway",
+    "W5 3": "Ealing Common",
+    "W5 5": "Ealing Green / Walpole",
+    "W12 9": "Askew / Wendell Park",
+    "SW6 4": "Parsons Green",
+    "SW6 5": "Fulham / Parsons Green",
+    "SW10 9": "West Brompton",
+}
+
+# Known desirable quiet residential pockets (address fallback)
 QUIET_POCKET_KEYWORDS: Tuple[str, ...] = (
     "brook green",
     "brackenbury",

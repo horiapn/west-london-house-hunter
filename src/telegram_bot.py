@@ -191,12 +191,14 @@ class HouseHunterBot:
 
         votes = self.storage.get_votes(item.fingerprint)
         msg_html = format_alert_html(item, votes=votes)
+        # Never attach voting/outreach buttons on hard-rejected listings (prevents accidental enquiry)
+        markup = None if item.score.hard_rejected else build_vote_keyboard(item.fingerprint, votes)
         sent = await self.app.bot.send_message(
             chat_id=target_chat,
             text=msg_html,
             parse_mode=ParseMode.HTML,
             disable_web_page_preview=True,
-            reply_markup=build_vote_keyboard(item.fingerprint, votes),
+            reply_markup=markup,
         )
         self.storage.set_telegram_message_id(item.fingerprint, sent.message_id)
 

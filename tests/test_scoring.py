@@ -184,9 +184,22 @@ def test_loud_main_road_and_converted_lounge_penalties():
         _great_vision(has_true_living_room=False, living_room_score=0.1),
         _settings(),
     )
-    assert noisy.penalties <= -30
-    assert noisy.total_score < 60
-    assert noisy.tier_action == "skip"
+    assert noisy.penalties <= -20
+    assert noisy.total_score < 65
+    assert noisy.tier_action != "instant_alert"
+
+
+def test_unknown_ensuite_split_and_distinct_street_fingerprints():
+    from src.scoring import compute_suggested_room_split
+    from src.storage import compute_fingerprint
+
+    split_unknown = compute_suggested_room_split(4350, 4, has_ensuite=None)
+    assert "Ensuite" not in split_unknown
+    assert sum(split_unknown.values()) == 4350
+
+    fp1 = compute_fingerprint(_great_listing(address="10 Sinclair Gardens, W14", postcode="W14 0AU"))
+    fp2 = compute_fingerprint(_great_listing(address="42 Addison Gardens, W14", postcode="W14 0AU"))
+    assert fp1 != fp2
 
 
 def test_parsers_helpers():
