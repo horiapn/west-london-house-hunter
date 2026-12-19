@@ -197,16 +197,21 @@ def test_unknown_ensuite_split_and_cross_portal_fingerprints():
     assert "Ensuite" not in split_unknown
     assert sum(split_unknown.values()) == 4350
 
-    # Same house formatted 4 different ways across Rightmove/Zoopla/OpenRent must match!
+    # Same house formatted differently across Rightmove/Zoopla/OpenRent must match!
     fp_a = compute_fingerprint(_great_listing(address="Sinclair Gardens, London W14", postcode="W14 0AU"))
     fp_b = compute_fingerprint(_great_listing(address="Sinclair Gardens, Brook Green, London W14 0AU", postcode="W14 0AU"))
-    fp_c = compute_fingerprint(_great_listing(address="12 Sinclair Gardens, W14", postcode="W14"))
-    fp_d = compute_fingerprint(_great_listing(address="Sinclair Gardens, W14", postcode="W14"))
+    fp_c = compute_fingerprint(_great_listing(address="12 Sinclair Gdns, W14", postcode="W14"))
+    fp_d = compute_fingerprint(_great_listing(address="Flat 2, 12 Sinclair Gardens, W14", postcode="W14"))
     assert fp_a == fp_b == fp_c == fp_d
 
-    # Different street in the same outcode/postcode must get a distinct fingerprint
-    fp_other = compute_fingerprint(_great_listing(address="Masbro Road, London W14", postcode="W14 0LR"))
-    assert fp_other != fp_a
+    # Different street types & "St Peters" vs "Peters Rd" must stay distinct!
+    assert compute_fingerprint(_great_listing(address="Askew Road, W12", postcode="W12 9BA")) != compute_fingerprint(
+        _great_listing(address="Askew Crescent, W12", postcode="W12 9DP")
+    )
+    assert compute_fingerprint(_great_listing(address="St Peters Square, W6", postcode="W6 9AB")) != compute_fingerprint(
+        _great_listing(address="Peters Rd, W6", postcode="W6 9AB")
+    )
+    assert compute_fingerprint(_great_listing(address="Masbro Road, London W14", postcode="W14 0LR")) != fp_a
 
 
 def test_email_retry_exponential_backoff(tmp_path):

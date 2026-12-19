@@ -25,19 +25,23 @@ def compute_fingerprint(listing: Listing) -> str:
         m_addr_out = re.search(r"\b([A-Z]{1,2}\d[A-Z\d]?)\b", (listing.address or "").upper())
         outcode = m_addr_out.group(1) if m_addr_out else ""
 
-    first_part = (listing.address or "").split(",")[0].lower()
-    # Strip flat/apartment prefixes and leading/standalone numbers (e.g. "Flat 2 12 Sinclair Gardens")
-    first_part = re.sub(r"\b(?:flat|apt|apartment|unit|house|room)\s*\d+[a-z]?\b", " ", first_part)
-    first_part = re.sub(r"\b\d+[a-z]?\b", " ", first_part)
-    tokens = re.findall(r"[a-z]+", first_part)
-    suffixes = {
-        "road", "rd", "street", "st", "avenue", "ave", "lane", "ln", "close", "cl",
-        "gardens", "gdns", "drive", "dr", "way", "place", "pl", "square", "sq",
-        "crescent", "cres", "terrace", "ter", "grove", "court", "ct", "mews", "park",
-        "london", "uk",
+    abbrev = {
+        "rd": "road", "st": "street", "ave": "avenue", "gdns": "gardens",
+        "cres": "crescent", "sq": "square", "pl": "place", "ter": "terrace",
+        "ln": "lane", "cl": "close", "dr": "drive", "ct": "court",
     }
-    street_tokens = [t for t in tokens if t not in suffixes]
-    street_key = " ".join(street_tokens[:3])
+
+    street_key = ""
+    for part in (listing.address or "").lower().split(","):
+        part = re.sub(r"\b(?:flat|apt|apartment|unit|house|room)\s*\d+[a-z]?\b", " ", part)
+        part = re.sub(r"\b\d+[a-z]?\b", " ", part)
+        tokens = [t for t in re.findall(r"[a-z]+", part) if t not in {"london", "uk"}]
+        if tokens:
+            # Expand suffix abbreviation only on the last token so "St Peters" keeps "st"
+            if tokens[-1] in abbrev:
+                tokens[-1] = abbrev[tokens[-1]]
+            street_key = " ".join(tokens[:4])
+            break
 
     if outcode and street_key:
         key_part = f"{outcode}|{street_key}"
