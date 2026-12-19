@@ -74,9 +74,10 @@ ESTIMATED_MONTHLY_UTILITIES: Dict[int, int] = {
 UNFURNISHED_MONTHLY_ADJUSTMENT = 75
 
 # Bills-included total monthly budget bands (ideal_max, hard_max)
+# (+£200 negotiation grace band in scoring.py before hard reject)
 BUDGET_INCL_BILLS: Dict[int, Tuple[int, int]] = {
-    4: (4300, 4450),  # Ideal <= £4,300 (1200+1100+1000+1000), gem ceiling ~£4,400-4,450
-    5: (5300, 5450),  # Ideal <= £5,300 (1200+1100+3*1000), gem ceiling ~£5,400-5,450
+    4: (4350, 4600),  # Ideal <= £4,350 (1250+1100+1000+1000), gem stretch £4,600, hard reject > £4,800
+    5: (5350, 5650),  # Ideal <= £5,350 (1250+1100+3*1000), gem stretch £5,650, hard reject > £5,850
 }
 
 # Known desirable quiet residential pockets (small boost/confirmation)
