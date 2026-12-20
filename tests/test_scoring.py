@@ -254,6 +254,25 @@ def test_generic_parser_lazy_images_srcset_cdn_and_floorplan():
     assert all("logo" not in u for u in listing.photo_urls)
 
 
+def test_vision_selected_photo_indices_resolution():
+    from src.vision_llm import VisionReviewer
+
+    rev = VisionReviewer(_settings())
+    urls = [f"https://cdn.example.com/p{i}.jpg" for i in range(10)]
+    va = rev._parse_json(
+        {"selected_photo_indices": [0, 4, 2, 4, 99, -1, True, 7, 8]},
+        model_used="test",
+        attached_urls=urls,
+    )
+    assert va.selected_photo_urls == [
+        "https://cdn.example.com/p0.jpg",
+        "https://cdn.example.com/p4.jpg",
+        "https://cdn.example.com/p2.jpg",
+        "https://cdn.example.com/p7.jpg",
+        "https://cdn.example.com/p8.jpg",
+    ]
+
+
 def test_parsers_helpers():
     assert parse_rent_pcm("£3,750 pcm") == 3750
     assert parse_rent_pcm("£850 pw") == round(850 * 52 / 12)

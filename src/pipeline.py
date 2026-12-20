@@ -40,6 +40,7 @@ def serialize_processed(item: ProcessedListing) -> Dict:
         "available_raw": l.available_raw,
         "photo_urls": l.photo_urls,
         "floorplan_urls": l.floorplan_urls,
+        "selected_photo_urls": v.selected_photo_urls,
         "agent_name": l.agent_name,
         "agent_phone": l.agent_phone,
         "agent_email": l.agent_email,

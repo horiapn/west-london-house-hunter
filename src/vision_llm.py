@@ -40,7 +40,8 @@ Evaluate strictly against these criteria and return ONLY a valid JSON object mat
   "honest_take": string (clear, warm, grounded 2-3 sentence assessment written like a thoughtful, observant friend helping a mixed group of 4 housemates — honest about real pros and trade-offs, natural personal tone, never slangy or 'laddy' and never addressing the group as 'lads'; do NOT worry about one room being smaller unless it is an unusable box room),
   "ask_agent_questions": [string, ...] (2-3 sharp practical questions based on what's missing or ambiguous, e.g. missing dryer photo, confirm HMO licence, unclear ensuite — do not nitpick a normal smaller bedroom),
   "red_flags": [string, ...],
-  "evidence_notes": [string, ...] (short bullets citing what you actually saw in photos/floorplan)
+  "evidence_notes": [string, ...] (short bullets citing what you actually saw in photos/floorplan),
+  "selected_photo_indices": [integer, ...] (pick up to 8 BEST photo indices from the [Photo N] labels for our Telegram preview album in this priority order: 1. Floorplan, 2. Living room, 3. Kitchen, 4. Ensuite bedroom & bathroom / main bathrooms, 5. Representative bedrooms, 6. Garden or outdoor space if present. Skip duplicate angles, hallways, street/park filler, Tube station signs, and decorative close-ups)
 }
 """
 
@@ -130,21 +131,32 @@ class VisionReviewer:
             headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"}
         ) as client:
             fetched = await asyncio.gather(*[_fetch_image_b64(client, u) for u in image_urls])
-            images = [img for img in fetched if img is not None]
+            # Pair each successfully downloaded image with its original URL so Gemini can pick indices
+            images = [
+                (u, img[0], img[1])
+                for u, img in zip(image_urls, fetched)
+                if img is not None
+            ]
 
             # Keep total inline base64 payload strictly under 16 MB (always allowing at least 1 image)
             max_total_b64_bytes = 16 * 1024 * 1024
             used_b64 = 0
             image_parts: List[Dict] = []
-            for mime, b64 in images:
-                if used_b64 + len(b64) > max_total_b64_bytes and image_parts:
+            attached_urls: List[str] = []
+            floorplan_set = set(listing.floorplan_urls)
+            for orig_url, mime, b64 in images:
+                if used_b64 + len(b64) > max_total_b64_bytes and attached_urls:
                     logger.info(
                         "Reached 16 MB inline image budget after %d/%d photos — skipping remaining.",
-                        len(image_parts),
+                        len(attached_urls),
                         len(images),
                     )
                     break
+                idx = len(attached_urls)
+                tag = f"[Photo {idx} (floorplan)]" if orig_url in floorplan_set else f"[Photo {idx}]"
+                image_parts.append({"text": tag})
                 image_parts.append({"inline_data": {"mime_type": mime, "data": b64}})
+                attached_urls.append(orig_url)
                 used_b64 += len(b64)
 
             listing_summary = (
@@ -157,7 +169,7 @@ class VisionReviewer:
                 f"Available: {listing.available_raw or listing.available_from or 'Unknown'}\n"
                 f"Key Features: {', '.join(listing.key_features) or 'None listed'}\n"
                 f"Description:\n{listing.description[:4000]}\n"
-                f"Images attached: {len(image_parts)} (floorplans prioritised first)."
+                f"Images attached: {len(attached_urls)} (labelled [Photo 0]..[Photo {max(0, len(attached_urls) - 1)}], floorplans first)."
             )
 
             parts: List[Dict] = [{"text": listing_summary}] + image_parts
@@ -193,7 +205,7 @@ class VisionReviewer:
                         body = resp.json()
                         raw_text = body["candidates"][0]["content"]["parts"][0]["text"]
                         parsed = json.loads(raw_text)
-                        return self._parse_json(parsed, model_used=model_name)
+                        return self._parse_json(parsed, model_used=model_name, attached_urls=attached_urls)
                     if resp.status_code in (429, 500, 503):
                         logger.warning(
                             "Gemini %s transient HTTP %s — trying fallback...",
@@ -208,7 +220,24 @@ class VisionReviewer:
 
             return _fallback_text_assessment(listing)
 
-    def _parse_json(self, d: Dict, model_used: Optional[str] = None) -> VisionAssessment:
+    def _parse_json(
+        self,
+        d: Dict,
+        model_used: Optional[str] = None,
+        attached_urls: Optional[List[str]] = None,
+    ) -> VisionAssessment:
+        selected_urls: List[str] = []
+        if attached_urls:
+            raw_indices = d.get("selected_photo_indices") or []
+            seen_idx = set()
+            for idx in raw_indices:
+                if isinstance(idx, int) and not isinstance(idx, bool) and 0 <= idx < len(attached_urls):
+                    if idx not in seen_idx:
+                        seen_idx.add(idx)
+                        selected_urls.append(attached_urls[idx])
+                if len(selected_urls) >= 8:
+                    break
+
         return VisionAssessment(
             natural_light_score=float(d.get("natural_light_score", 0.5)),
             ensuite_natural_light_confirmed=d.get("ensuite_natural_light_confirmed"),
@@ -231,5 +260,6 @@ class VisionReviewer:
             ask_agent_questions=list(d.get("ask_agent_questions") or [])[:4],
             red_flags=list(d.get("red_flags") or [])[:5],
             evidence_notes=list(d.get("evidence_notes") or [])[:6],
+            selected_photo_urls=selected_urls,
             model_used=model_used or self.settings.gemini_model,
         )
