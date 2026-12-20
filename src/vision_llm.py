@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import logging
 from typing import Dict, List, Optional, Tuple
 import httpx
+from PIL import Image, ImageOps
 
 from .config import Settings
 from .models import Listing, VisionAssessment
@@ -46,21 +48,99 @@ Evaluate strictly against these criteria and return ONLY a valid JSON object mat
 """
 
 
-async def _fetch_image_b64(
+MAX_PHOTO_DIM = 1280
+MAX_FLOORPLAN_DIM = 1600
+DHASH_DUPLICATE_THRESHOLD = 6
+
+
+def _compute_dhash(img: Image.Image) -> int:
+    """64-bit difference hash for detecting exact or near-identical re-uploaded photos."""
+    gray = img.convert("L").resize((9, 8), Image.Resampling.LANCZOS)
+    pixels = list(gray.getdata())
+    bits = 0
+    for row in range(8):
+        offset = row * 9
+        for col in range(8):
+            bits = (bits << 1) | (1 if pixels[offset + col] > pixels[offset + col + 1] else 0)
+    return bits
+
+
+def _hamming_distance(a: int, b: int) -> int:
+    return bin(a ^ b).count("1")
+
+
+def _prepare_image(
+    raw: bytes, mime: str, is_floorplan: bool = False
+) -> Tuple[str, str, Optional[int]]:
+    """
+    Compute a perceptual dHash and downscale oversized images (1280px photos, 1600px floorplans)
+    so 40 photos comfortably fit inside the 16 MB inline budget without bloating already-small JPEGs.
+    """
+    max_dim = MAX_FLOORPLAN_DIM if is_floorplan else MAX_PHOTO_DIM
+    try:
+        with Image.open(io.BytesIO(raw)) as opened:
+            im = ImageOps.exif_transpose(opened)
+            img_hash = _compute_dhash(im)
+            w, h = im.size
+            needs_resize = max(w, h) > max_dim
+            if needs_resize or len(raw) > 350_000:
+                if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+                    rgba = im.convert("RGBA")
+                    bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                    bg.paste(rgba, mask=rgba.split()[-1])
+                    rgb = bg
+                else:
+                    rgb = im.convert("RGB")
+                if needs_resize:
+                    rgb.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                rgb.save(buf, format="JPEG", quality=82, optimize=True)
+                encoded = buf.getvalue()
+                if needs_resize or len(encoded) < len(raw):
+                    return "image/jpeg", base64.b64encode(encoded).decode("ascii"), img_hash
+            return mime, base64.b64encode(raw).decode("ascii"), img_hash
+    except Exception as exc:
+        logger.debug("Pillow decode skipped (%s) — keeping original bytes", exc)
+        return mime, base64.b64encode(raw).decode("ascii"), None
+
+
+def _deduplicate_images(
+    images: List[Tuple[str, str, str, Optional[int]]],
+    threshold: int = DHASH_DUPLICATE_THRESHOLD,
+) -> List[Tuple[str, str, str]]:
+    """Drop near-identical re-uploaded photos before Gemini sees them."""
+    kept: List[Tuple[str, str, str]] = []
+    seen_hashes: List[int] = []
+    dropped = 0
+    for url, mime, b64, img_hash in images:
+        if img_hash is not None and any(
+            _hamming_distance(img_hash, prev) <= threshold for prev in seen_hashes
+        ):
+            dropped += 1
+            continue
+        if img_hash is not None:
+            seen_hashes.append(img_hash)
+        kept.append((url, mime, b64))
+    if dropped:
+        logger.info("Dropped %d near-identical duplicate photo(s) before Vision review.", dropped)
+    return kept
+
+
+async def _fetch_image_bytes(
     client: httpx.AsyncClient, url: str
-) -> Optional[Tuple[str, str]]:
+) -> Optional[Tuple[str, bytes]]:
     try:
         resp = await client.get(url, timeout=12.0, follow_redirects=True)
         if resp.status_code != 200:
             logger.debug("Skipped image (HTTP %s): %s", resp.status_code, url[:80])
             return None
-        if len(resp.content) > 5_000_000:
+        if len(resp.content) > 8_000_000:
             logger.debug("Skipped oversized image (%d bytes): %s", len(resp.content), url[:80])
             return None
         ctype = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip().lower()
         if not ctype.startswith("image/"):
             return None
-        return ctype, base64.b64encode(resp.content).decode("ascii")
+        return ctype, resp.content
     except Exception as exc:
         logger.debug("Image download failed (%s): %s", exc, url[:80])
         return None
@@ -127,23 +207,26 @@ class VisionReviewer:
             if u not in image_urls:
                 image_urls.append(u)
 
+        floorplan_set = set(listing.floorplan_urls)
         async with httpx.AsyncClient(
             headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"}
         ) as client:
-            fetched = await asyncio.gather(*[_fetch_image_b64(client, u) for u in image_urls])
-            # Pair each successfully downloaded image with its original URL so Gemini can pick indices
-            images = [
-                (u, img[0], img[1])
-                for u, img in zip(image_urls, fetched)
-                if img is not None
-            ]
+            fetched = await asyncio.gather(*[_fetch_image_bytes(client, u) for u in image_urls])
+            # Shrink oversized images (1280px photos / 1600px floorplans) & drop near-identical re-uploads
+            prepared: List[Tuple[str, str, str, Optional[int]]] = []
+            for u, item in zip(image_urls, fetched):
+                if item is None:
+                    continue
+                raw_mime, raw_bytes = item
+                mime, b64, img_hash = _prepare_image(raw_bytes, raw_mime, is_floorplan=(u in floorplan_set))
+                prepared.append((u, mime, b64, img_hash))
+            images = _deduplicate_images(prepared)
 
             # Keep total inline base64 payload strictly under 16 MB (always allowing at least 1 image)
             max_total_b64_bytes = 16 * 1024 * 1024
             used_b64 = 0
             image_parts: List[Dict] = []
             attached_urls: List[str] = []
-            floorplan_set = set(listing.floorplan_urls)
             for orig_url, mime, b64 in images:
                 if used_b64 + len(b64) > max_total_b64_bytes and attached_urls:
                     logger.info(
@@ -170,7 +253,8 @@ class VisionReviewer:
                 f"Available: {listing.available_raw or listing.available_from or 'Unknown'}\n"
                 f"Key Features: {', '.join(listing.key_features) or 'None listed'}\n"
                 f"Description:\n{listing.description[:4000]}\n"
-                f"Images attached: {len(attached_urls)} (labelled [Photo 0]..[Photo {max(0, len(attached_urls) - 1)}], floorplans first)."
+                f"Images attached: {len(attached_urls)} "
+                f"(wrapped in --- START PHOTO 0 --- .. --- START PHOTO {max(0, len(attached_urls) - 1)} ---, floorplans first)."
             )
 
             parts: List[Dict] = [{"text": listing_summary}] + image_parts
@@ -186,7 +270,12 @@ class VisionReviewer:
 
             # Try primary model, then retry/fall back cleanly on transient 503/429 spikes
             candidate_models = [self.settings.gemini_model]
-            for fb in ("gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-flash-latest"):
+            for fb in (
+                "gemini-3.5-flash-lite",
+                "gemini-3.1-flash-lite",
+                "gemini-3-flash-preview",
+                "gemini-flash-latest",
+            ):
                 if fb not in candidate_models:
                     candidate_models.append(fb)
 

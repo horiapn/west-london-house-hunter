@@ -453,3 +453,51 @@ def test_ingest_endpoint_requires_secret_and_listing_url():
             await runner.cleanup()
 
     asyncio.run(run())
+
+
+def test_vision_image_resize_and_dedup():
+    import base64
+    import io
+    from PIL import Image, ImageDraw
+    from src.vision_llm import _deduplicate_images, _prepare_image
+
+    def make_patterned_jpeg(size, style, quality=92):
+        im = Image.new("RGB", size, (240, 240, 240))
+        draw = ImageDraw.Draw(im)
+        w, h = size
+        if style == "room_a":
+            draw.rectangle([0, 0, w // 2, h], fill=(30, 80, 160))
+            draw.rectangle([w // 2, h // 2, w, h], fill=(220, 170, 50))
+            draw.ellipse([w // 4, h // 4, 3 * w // 4, 3 * h // 4], fill=(180, 40, 60))
+        else:
+            draw.rectangle([0, 0, w, h // 3], fill=(20, 140, 70))
+            draw.polygon([(0, h), (w // 2, h // 4), (w, h)], fill=(40, 40, 50))
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=quality)
+        return buf.getvalue()
+
+    # 1. Oversized photo shrinks to <= 1280px; oversized floorplan shrinks to <= 1600px
+    big_photo = make_patterned_jpeg((2400, 1800), "room_a", quality=95)
+    mime_p, b64_p, h_p = _prepare_image(big_photo, "image/jpeg", is_floorplan=False)
+    assert mime_p == "image/jpeg"
+    with Image.open(io.BytesIO(base64.b64decode(b64_p))) as out_p:
+        assert max(out_p.size) == 1280
+
+    big_fp = make_patterned_jpeg((2400, 1800), "room_b", quality=95)
+    mime_fp, b64_fp, h_fp = _prepare_image(big_fp, "image/jpeg", is_floorplan=True)
+    assert mime_fp == "image/jpeg"
+    with Image.open(io.BytesIO(base64.b64decode(b64_fp))) as out_fp:
+        assert max(out_fp.size) == 1600
+
+    # 2. Re-compressed / resized copy of room_a is dropped by perceptual dedup; room_b is kept
+    recompressed_a = make_patterned_jpeg((1024, 768), "room_a", quality=60)
+    _, b64_a2, h_a2 = _prepare_image(recompressed_a, "image/jpeg", is_floorplan=False)
+    deduped = _deduplicate_images([
+        ("https://cdn.example.com/a1.jpg", mime_p, b64_p, h_p),
+        ("https://cdn.example.com/a2.jpg", "image/jpeg", b64_a2, h_a2),
+        ("https://cdn.example.com/b1.jpg", mime_fp, b64_fp, h_fp),
+    ])
+    assert [u for u, _, _ in deduped] == [
+        "https://cdn.example.com/a1.jpg",
+        "https://cdn.example.com/b1.jpg",
+    ]
