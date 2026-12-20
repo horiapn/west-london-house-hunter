@@ -161,7 +161,7 @@ class HouseHunterBot:
         app = (
             Application.builder()
             .token(self.settings.telegram_bot_token)
-            .rate_limiter(AIORateLimiter())
+            .rate_limiter(AIORateLimiter(max_retries=3))
             .build()
         )
         app.add_handler(CommandHandler("start", self.cmd_start))
