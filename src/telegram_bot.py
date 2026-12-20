@@ -8,6 +8,7 @@ from typing import Dict, List, Optional
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Update
 from telegram.constants import ParseMode
 from telegram.ext import (
+    AIORateLimiter,
     Application,
     CallbackQueryHandler,
     CommandHandler,
@@ -157,7 +158,12 @@ class HouseHunterBot:
             logger.warning("TELEGRAM_BOT_TOKEN not set — Telegram bot disabled.")
             return None
 
-        app = Application.builder().token(self.settings.telegram_bot_token).build()
+        app = (
+            Application.builder()
+            .token(self.settings.telegram_bot_token)
+            .rate_limiter(AIORateLimiter())
+            .build()
+        )
         app.add_handler(CommandHandler("start", self.cmd_start))
         app.add_handler(CommandHandler("chatid", self.cmd_chatid))
         app.add_handler(CommandHandler("check", self.cmd_check))
@@ -176,13 +182,26 @@ class HouseHunterBot:
             logger.warning("TELEGRAM_CHAT_ID not set — cannot send alert.")
             return
 
+        # Send the score card + voting buttons FIRST, then attach the curated photo album(s) as a reply
+        # so the score/summary is immediately visible and linked cleanly even if multiple listings arrive at once.
+        votes = self.storage.get_votes(item.fingerprint)
+        msg_html = format_alert_html(item, votes=votes)
+        markup = None if item.score.hard_rejected else build_vote_keyboard(item.fingerprint, votes)
+        sent = await self.app.bot.send_message(
+            chat_id=target_chat,
+            text=msg_html,
+            parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
+            reply_markup=markup,
+        )
+        self.storage.set_telegram_message_id(item.fingerprint, sent.message_id)
+
         # Always guarantee the floorplan goes first, followed by Gemini Vision's curated room photos
-        # (up to 14: floorplan + lounge + kitchen + all bedrooms + all bathrooms + garden).
-        # If Vision curated photos exist, don't pad past them with uncurated filler; fall back only if empty.
+        # (up to 15: 1 floorplan + up to 14 room picks so the garden never gets bumped off).
         media_urls: List[str] = []
         if item.vision.selected_photo_urls:
             source_pool = item.listing.floorplan_urls[:1] + item.vision.selected_photo_urls
-            cap = 14
+            cap = 15
         else:
             source_pool = item.listing.floorplan_urls[:1] + item.listing.photo_urls
             cap = 10
@@ -195,36 +214,32 @@ class HouseHunterBot:
 
         if len(media_urls) == 1:
             try:
-                await self.app.bot.send_photo(chat_id=target_chat, photo=media_urls[0])
+                await self.app.bot.send_photo(
+                    chat_id=target_chat,
+                    photo=media_urls[0],
+                    reply_to_message_id=sent.message_id,
+                )
             except Exception as exc:
                 logger.debug("Single photo send failed (non-fatal): %s", exc)
         elif len(media_urls) >= 2:
-            # Telegram albums accept up to 10 photos per message — split cleanly if 11–14 curated rooms
+            # Telegram albums accept up to 10 photos per message — split cleanly if 11–15 curated rooms
             for i in range(0, len(media_urls), 10):
                 chunk = media_urls[i : i + 10]
                 try:
                     if len(chunk) == 1:
-                        await self.app.bot.send_photo(chat_id=target_chat, photo=chunk[0])
+                        await self.app.bot.send_photo(
+                            chat_id=target_chat,
+                            photo=chunk[0],
+                            reply_to_message_id=sent.message_id,
+                        )
                     else:
                         await self.app.bot.send_media_group(
                             chat_id=target_chat,
                             media=[InputMediaPhoto(media=u) for u in chunk],
+                            reply_to_message_id=sent.message_id,
                         )
                 except Exception as exc:
                     logger.debug("Media group chunk %d failed (non-fatal): %s", i // 10, exc)
-
-        votes = self.storage.get_votes(item.fingerprint)
-        msg_html = format_alert_html(item, votes=votes)
-        # Never attach voting/outreach buttons on hard-rejected listings (prevents accidental enquiry)
-        markup = None if item.score.hard_rejected else build_vote_keyboard(item.fingerprint, votes)
-        sent = await self.app.bot.send_message(
-            chat_id=target_chat,
-            text=msg_html,
-            parse_mode=ParseMode.HTML,
-            disable_web_page_preview=True,
-            reply_markup=markup,
-        )
-        self.storage.set_telegram_message_id(item.fingerprint, sent.message_id)
 
     async def send_daily_digest(self, chat_id: Optional[str] = None) -> int:
         if not self.app:
