@@ -153,9 +153,10 @@ class VisionReviewer:
                     )
                     break
                 idx = len(attached_urls)
-                tag = f"[Photo {idx} (floorplan)]" if orig_url in floorplan_set else f"[Photo {idx}]"
-                image_parts.append({"text": tag})
+                fp_note = " (FLOORPLAN)" if orig_url in floorplan_set else ""
+                image_parts.append({"text": f"--- START PHOTO {idx}{fp_note} ---"})
                 image_parts.append({"inline_data": {"mime_type": mime, "data": b64}})
+                image_parts.append({"text": f"--- END PHOTO {idx} ---"})
                 attached_urls.append(orig_url)
                 used_b64 += len(b64)
 
@@ -185,7 +186,7 @@ class VisionReviewer:
 
             # Try primary model, then retry/fall back cleanly on transient 503/429 spikes
             candidate_models = [self.settings.gemini_model]
-            for fb in ("gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-flash-latest"):
+            for fb in ("gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-flash-latest"):
                 if fb not in candidate_models:
                     candidate_models.append(fb)
 
