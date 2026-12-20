@@ -22,8 +22,8 @@ Evaluate strictly against these criteria and return ONLY a valid JSON object mat
 {
   "natural_light_score": float (0.0 to 1.0 — judge window sizes, real daylight, avoid basement gloom; pay special attention to daylight in the ensuite bedroom/bathroom),
   "ensuite_natural_light_confirmed": true | false | null (true if ensuite bedroom/bath visibly has a real window/good light, false if dark/windowless/basement, null if not shown),
-  "living_room_score": float (0.0 to 1.0 — true separate lounge fitting a real sofa for 4-5 people + dining space, airy vibe; score <= 0.2 if living room was converted into a bedroom or is just a narrow kitchen corridor),
-  "has_true_living_room": true | false | null,
+  "living_room_score": float (0.0 to 1.0 — genuine communal living/lounge space comfortably fitting a sofa for 4-5 people + dining space, airy vibe. BOTH a separate reception room AND a spacious open-plan kitchen/dining/living room with a proper lounge area & full sofa count as a real living room! Score <= 0.2 ONLY if the lounge was converted into a bedroom or there is no real lounge area, e.g. just a tiny galley kitchen or a 2-seater crammed into a corridor),
+  "has_true_living_room": true | false | null (true for EITHER a separate living room OR a spacious open-plan kitchen/living/dining room with proper sofa seating for 4-5; false ONLY when there is no real communal lounge area),
   "has_ensuite": true | false | null (check both text and floorplan/photos),
   "total_bathrooms_detected": integer | null,
   "has_dishwasher": true | false | null (check text AND look at kitchen cabinets/appliances in photos),
