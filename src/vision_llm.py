@@ -41,7 +41,7 @@ Evaluate strictly against these criteria and return ONLY a valid JSON object mat
   "ask_agent_questions": [string, ...] (2-3 sharp practical questions based on what's missing or ambiguous, e.g. missing dryer photo, confirm HMO licence, unclear ensuite — do not nitpick a normal smaller bedroom),
   "red_flags": [string, ...],
   "evidence_notes": [string, ...] (short bullets citing what you actually saw in photos/floorplan),
-  "selected_photo_indices": [integer, ...] (pick 1 best photo of EVERY essential room — up to 14 indices total from the [Photo N] labels — in this exact order: 1. Floorplan(s), 2. Living room / lounge, 3. Kitchen, 4. EVERY distinct bedroom shown (all 4-5 bedrooms, 1 clear photo each), 5. EVERY distinct bathroom & ensuite shown (1 clear photo each), 6. Garden / patio / balcony if present. Skip duplicate angles of the same room, hallways, street/park filler, Tube signs, and decorative close-ups)
+  "selected_photos": [{"index": integer, "room": string}, ...] (pick STRICTLY ONE best wide-angle photo per distinct room — NEVER two different angles of the same room! Check furniture, windows, tiles, and layout carefully so you do not pick the same bedroom, bathroom, kitchen, or lounge twice. Order: 1. "Floorplan", 2. "Living / Dining", 3. "Kitchen", 4. "Bedroom 1", "Bedroom 2", ... (one photo per distinct bedroom), 5. "Ensuite", "Bathroom 1", "Bathroom 2" (one photo per distinct bathroom), 6. "Garden" if present. Max 14 entries. Skip hallways, side alleys, exterior/street/park filler, and close-ups)
 }
 """
 
@@ -227,21 +227,49 @@ class VisionReviewer:
         attached_urls: Optional[List[str]] = None,
     ) -> VisionAssessment:
         selected_urls: List[str] = []
+        selected_labels: List[str] = []
         if attached_urls:
-            raw_indices = d.get("selected_photo_indices") or []
             seen_idx = set()
-            for raw_idx in raw_indices:
-                if isinstance(raw_idx, bool):
-                    continue
-                try:
-                    idx = int(raw_idx)
-                except (TypeError, ValueError):
-                    continue
-                if 0 <= idx < len(attached_urls) and idx not in seen_idx:
-                    seen_idx.add(idx)
-                    selected_urls.append(attached_urls[idx])
-                if len(selected_urls) >= 14:
-                    break
+            seen_rooms = set()
+            raw_objs = d.get("selected_photos") or []
+            if raw_objs:
+                for entry in raw_objs:
+                    if not isinstance(entry, dict):
+                        continue
+                    raw_idx = entry.get("index")
+                    if isinstance(raw_idx, bool):
+                        continue
+                    try:
+                        idx = int(raw_idx)
+                    except (TypeError, ValueError):
+                        continue
+                    room = str(entry.get("room") or "").strip()[:40]
+                    room_key = " ".join(room.lower().split())
+                    if 0 <= idx < len(attached_urls) and idx not in seen_idx:
+                        if room_key and room_key in seen_rooms:
+                            continue  # hard dedup: strictly 1 photo per distinct room label
+                        seen_idx.add(idx)
+                        if room_key:
+                            seen_rooms.add(room_key)
+                        selected_urls.append(attached_urls[idx])
+                        selected_labels.append(room)
+                    if len(selected_urls) >= 14:
+                        break
+            else:
+                # Backwards-compatible fallback if model returns selected_photo_indices
+                for raw_idx in d.get("selected_photo_indices") or []:
+                    if isinstance(raw_idx, bool):
+                        continue
+                    try:
+                        idx = int(raw_idx)
+                    except (TypeError, ValueError):
+                        continue
+                    if 0 <= idx < len(attached_urls) and idx not in seen_idx:
+                        seen_idx.add(idx)
+                        selected_urls.append(attached_urls[idx])
+                        selected_labels.append("")
+                    if len(selected_urls) >= 14:
+                        break
 
         return VisionAssessment(
             natural_light_score=float(d.get("natural_light_score", 0.5)),
@@ -266,5 +294,6 @@ class VisionReviewer:
             red_flags=list(d.get("red_flags") or [])[:5],
             evidence_notes=list(d.get("evidence_notes") or [])[:6],
             selected_photo_urls=selected_urls,
+            selected_photo_labels=selected_labels,
             model_used=model_used or self.settings.gemini_model,
         )

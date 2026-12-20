@@ -90,6 +90,7 @@ class VisionAssessment:
     red_flags: List[str] = field(default_factory=list)
     evidence_notes: List[str] = field(default_factory=list)
     selected_photo_urls: List[str] = field(default_factory=list)
+    selected_photo_labels: List[str] = field(default_factory=list)
     model_used: str = ""
 
 

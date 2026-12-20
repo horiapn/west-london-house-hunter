@@ -272,6 +272,26 @@ def test_vision_selected_photo_indices_resolution():
         "https://cdn.example.com/p8.jpg",
     ]
 
+    # Structured selected_photos deduplicates duplicate room labels cleanly
+    va2 = rev._parse_json(
+        {
+            "selected_photos": [
+                {"index": 0, "room": "Floorplan"},
+                {"index": "2", "room": "Kitchen"},
+                {"index": 3, "room": "kitchen"},  # duplicate angle of same room -> dropped!
+                {"index": 5, "room": "Bedroom 1"},
+            ]
+        },
+        model_used="test",
+        attached_urls=urls,
+    )
+    assert va2.selected_photo_urls == [
+        "https://cdn.example.com/p0.jpg",
+        "https://cdn.example.com/p2.jpg",
+        "https://cdn.example.com/p5.jpg",
+    ]
+    assert va2.selected_photo_labels == ["Floorplan", "Kitchen", "Bedroom 1"]
+
 
 def test_top_two_hubs_and_telegram_card_display():
     from src.enrichment import find_top_two_hubs

@@ -197,45 +197,58 @@ class HouseHunterBot:
         self.storage.set_telegram_message_id(item.fingerprint, sent.message_id)
 
         # Always guarantee the floorplan goes first, followed by Gemini Vision's curated room photos
-        # (up to 15: 1 floorplan + up to 14 room picks so the garden never gets bumped off).
-        media_urls: List[str] = []
+        # (up to 15: 1 floorplan + up to 14 distinct room picks, each labelled cleanly).
+        media_pairs: List[tuple] = []
+        seen_urls = set()
+
+        def _add_media(u: str, label: str = "") -> None:
+            if u not in seen_urls:
+                seen_urls.add(u)
+                media_pairs.append((u, label))
+
+        if item.listing.floorplan_urls:
+            _add_media(item.listing.floorplan_urls[0], "Floorplan")
+
         if item.vision.selected_photo_urls:
-            source_pool = item.listing.floorplan_urls[:1] + item.vision.selected_photo_urls
-            cap = 15
+            labels = item.vision.selected_photo_labels or [""] * len(item.vision.selected_photo_urls)
+            for u, lbl in zip(item.vision.selected_photo_urls, labels):
+                _add_media(u, lbl)
+                if len(media_pairs) >= 15:
+                    break
         else:
-            source_pool = item.listing.floorplan_urls[:1] + item.listing.photo_urls
-            cap = 10
+            for u in item.listing.photo_urls:
+                _add_media(u, "")
+                if len(media_pairs) >= 10:
+                    break
 
-        for u in source_pool:
-            if u not in media_urls:
-                media_urls.append(u)
-            if len(media_urls) >= cap:
-                break
-
-        if len(media_urls) == 1:
+        if len(media_pairs) == 1:
+            u, lbl = media_pairs[0]
             try:
                 await self.app.bot.send_photo(
                     chat_id=target_chat,
-                    photo=media_urls[0],
+                    photo=u,
+                    caption=lbl or None,
                     reply_to_message_id=sent.message_id,
                 )
             except Exception as exc:
                 logger.debug("Single photo send failed (non-fatal): %s", exc)
-        elif len(media_urls) >= 2:
+        elif len(media_pairs) >= 2:
             # Telegram albums accept up to 10 photos per message — split cleanly if 11–15 curated rooms
-            for i in range(0, len(media_urls), 10):
-                chunk = media_urls[i : i + 10]
+            for i in range(0, len(media_pairs), 10):
+                chunk = media_pairs[i : i + 10]
                 try:
                     if len(chunk) == 1:
+                        u, lbl = chunk[0]
                         await self.app.bot.send_photo(
                             chat_id=target_chat,
-                            photo=chunk[0],
+                            photo=u,
+                            caption=lbl or None,
                             reply_to_message_id=sent.message_id,
                         )
                     else:
                         await self.app.bot.send_media_group(
                             chat_id=target_chat,
-                            media=[InputMediaPhoto(media=u) for u in chunk],
+                            media=[InputMediaPhoto(media=u, caption=lbl or None) for u, lbl in chunk],
                             reply_to_message_id=sent.message_id,
                         )
                 except Exception as exc:
