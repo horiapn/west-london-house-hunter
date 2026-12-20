@@ -178,7 +178,7 @@ class VisionReviewer:
                 "system_instruction": {"parts": [{"text": VISION_SYSTEM_PROMPT}]},
                 "contents": [{"role": "user", "parts": parts}],
                 "generationConfig": {
-                    "temperature": 0.2,
+                    "temperature": 0.0,
                     "responseMimeType": "application/json",
                 },
             }
