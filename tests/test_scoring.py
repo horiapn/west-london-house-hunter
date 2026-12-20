@@ -273,6 +273,32 @@ def test_vision_selected_photo_indices_resolution():
     ]
 
 
+def test_top_two_hubs_and_telegram_card_display():
+    from src.enrichment import find_top_two_hubs
+    from src.models import ProcessedListing
+    from src.telegram_bot import format_alert_html
+
+    # Brook Green coordinates (between Shepherd's Bush, Olympia, Hammersmith & Goldhawk Road)
+    (h1, w1), (h2, w2) = find_top_two_hubs(51.4985, -0.2180)
+    assert h1.name != h2.name
+    assert w1 <= w2
+
+    e = _great_enrichment(
+        nearest_hub_name="Shepherd's Bush",
+        nearest_hub_lines=["Central", "Mildmay Overground"],
+        walk_to_hub_minutes=6.0,
+        second_hub_name="Hammersmith",
+        second_hub_lines=["District", "Piccadilly", "H&C", "Circle"],
+        walk_to_second_hub_minutes=8.0,
+    )
+    l = _great_listing()
+    v = _great_vision()
+    sc = score_listing(l, e, v, _settings())
+    card = format_alert_html(ProcessedListing("fp123", l, e, v, sc))
+    assert "6m</b> to Shepherd" in card
+    assert "8m</b> to Hammersmith" in card
+
+
 def test_parsers_helpers():
     assert parse_rent_pcm("£3,750 pcm") == 3750
     assert parse_rent_pcm("£850 pw") == round(850 * 52 / 12)

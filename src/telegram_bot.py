@@ -63,12 +63,16 @@ def format_alert_html(item: ProcessedListing, votes: Optional[Dict[str, List[str
 
     rent_str = f"£{l.monthly_rent:,}/mo" if l.monthly_rent else "Rent TBC"
     eff_str = f" (~£{s.effective_monthly_cost:,}/mo eff. incl. bills)" if s.effective_monthly_cost else ""
-    walk_str = (
-        f"<b>{e.walk_to_hub_minutes:.0f}m walk</b> to {_esc(e.nearest_hub_name)} "
-        f"({', '.join(e.nearest_hub_lines)})"
-        if e.nearest_hub_name and e.walk_to_hub_minutes is not None
-        else "Station walk TBC"
-    )
+    walk_parts: List[str] = []
+    if e.nearest_hub_name and e.walk_to_hub_minutes is not None:
+        walk_parts.append(
+            f"<b>{e.walk_to_hub_minutes:.0f}m</b> to {_esc(e.nearest_hub_name)} ({', '.join(e.nearest_hub_lines)})"
+        )
+    if e.second_hub_name and e.walk_to_second_hub_minutes is not None:
+        walk_parts.append(
+            f"<b>{e.walk_to_second_hub_minutes:.0f}m</b> to {_esc(e.second_hub_name)} ({', '.join(e.second_hub_lines)})"
+        )
+    walk_str = " · ".join(walk_parts) if walk_parts else "Station walk TBC"
     move_in = l.available_from.strftime("%d %b %Y") if l.available_from else (l.available_raw or "TBC")
 
     imp = e.commutes.get("imperial")
@@ -276,11 +280,12 @@ class HouseHunterBot:
         s = item.score
         rent_str = f"£{l.monthly_rent:,}/mo" if l.monthly_rent else "Rent in link"
         eff_str = f" (~£{s.effective_monthly_cost:,}/mo eff. incl. bills)" if s.effective_monthly_cost else ""
-        walk_str = (
-            f"~{e.walk_to_hub_minutes:.0f}m walk to {_esc(e.nearest_hub_name)}"
-            if e.nearest_hub_name and e.walk_to_hub_minutes is not None
-            else _esc(e.borough or l.postcode or "West London")
-        )
+        walk_parts: List[str] = []
+        if e.nearest_hub_name and e.walk_to_hub_minutes is not None:
+            walk_parts.append(f"~{e.walk_to_hub_minutes:.0f}m to {_esc(e.nearest_hub_name)}")
+        if e.second_hub_name and e.walk_to_second_hub_minutes is not None:
+            walk_parts.append(f"~{e.walk_to_second_hub_minutes:.0f}m to {_esc(e.second_hub_name)}")
+        walk_str = " · ".join(walk_parts) if walk_parts else _esc(e.borough or l.postcode or "West London")
 
         imp = e.commutes.get("imperial")
         commute_line = (

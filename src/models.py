@@ -52,6 +52,10 @@ class EnrichmentData:
     nearest_hub_lines: List[str] = field(default_factory=list)
     nearest_hub_quality: float = 0.85
     walk_to_hub_minutes: Optional[float] = None
+    second_hub_name: Optional[str] = None
+    second_hub_lines: List[str] = field(default_factory=list)
+    second_hub_quality: float = 0.85
+    walk_to_second_hub_minutes: Optional[float] = None
     commutes: Dict[str, CommuteInfo] = field(default_factory=dict)
     nearest_gym_name: Optional[str] = None
     nearest_gym_walk_minutes: Optional[float] = None

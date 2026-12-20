@@ -48,6 +48,9 @@ def serialize_processed(item: ProcessedListing) -> Dict:
         "nearest_hub_badge": e.nearest_hub_badge,
         "nearest_hub_lines": e.nearest_hub_lines,
         "walk_to_hub_minutes": e.walk_to_hub_minutes,
+        "second_hub_name": e.second_hub_name,
+        "second_hub_lines": e.second_hub_lines,
+        "walk_to_second_hub_minutes": e.walk_to_second_hub_minutes,
         "commutes": {
             k: {"minutes": ci.minutes, "route": ci.route_summary}
             for k, ci in e.commutes.items()

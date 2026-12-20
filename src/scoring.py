@@ -28,30 +28,32 @@ def compute_effective_monthly_cost(
     return int(round(listing.monthly_rent + utilities + council_tax + unfurnished_adj))
 
 
-def _score_walk_and_hub(enrichment: EnrichmentData) -> float:
-    """16 pts max: Steep pedestrian walk curve × hub line quality (100% housemate-fair)."""
-    walk = enrichment.walk_to_hub_minutes
+def _score_single_hub(walk: Optional[float], hub_quality: float) -> float:
     if walk is None:
-        return 7.0  # neutral fallback when geocoding fails
-
+        return 7.0
     if walk <= 5.0:
         base = 16.0
     elif walk <= 8.0:
-        # 5m -> 16, 8m -> 12.0
         base = 16.0 - ((walk - 5.0) / 3.0) * 4.0
     elif walk <= 10.0:
-        # 8m -> 12.0, 10m -> 7.5
         base = 12.0 - ((walk - 8.0) / 2.0) * 4.5
     elif walk <= 12.0:
-        # 10m -> 7.5, 12m -> 2.5
         base = 7.5 - ((walk - 10.0) / 2.0) * 5.0
     elif walk <= 13.0:
         base = 2.5 * (13.0 - walk)
     else:
         base = 0.0
-
-    quality = _clamp(enrichment.nearest_hub_quality, 0.75, 1.0)
+    quality = _clamp(hub_quality, 0.75, 1.0)
     return round(_clamp(base * quality, 0.0, 16.0), 1)
+
+
+def _score_walk_and_hub(enrichment: EnrichmentData) -> float:
+    """16 pts max: Take the best walk × hub-quality score among the 2 closest stations."""
+    primary = _score_single_hub(enrichment.walk_to_hub_minutes, enrichment.nearest_hub_quality)
+    if enrichment.walk_to_second_hub_minutes is not None:
+        secondary = _score_single_hub(enrichment.walk_to_second_hub_minutes, enrichment.second_hub_quality)
+        return max(primary, secondary)
+    return primary
 
 
 def _score_specs_and_appliances(listing: Listing, vision: VisionAssessment) -> float:

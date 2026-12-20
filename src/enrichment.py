@@ -41,20 +41,18 @@ def estimate_walk_minutes(meters: float) -> float:
     return round((meters * 1.28) / 80.0, 1)
 
 
+def find_top_two_hubs(lat: float, lon: float) -> Tuple[Tuple[StationHub, float], Tuple[StationHub, float]]:
+    """Return the two closest Tube/Overground stations by estimated walk time."""
+    ranked = sorted(
+        ((hub, estimate_walk_minutes(haversine_meters(lat, lon, hub.lat, hub.lon))) for hub in TARGET_HUBS),
+        key=lambda item: item[1],
+    )
+    return ranked[0], ranked[1]
+
+
 def find_best_hub(lat: float, lon: float) -> Tuple[StationHub, float]:
-    best_hub = TARGET_HUBS[0]
-    best_score = -1.0
-    best_walk = 99.0
-    for hub in TARGET_HUBS:
-        dist = haversine_meters(lat, lon, hub.lat, hub.lon)
-        walk_m = estimate_walk_minutes(dist)
-        # Prefer close major hubs
-        rank = hub.hub_quality / max(1.0, walk_m)
-        if rank > best_score:
-            best_score = rank
-            best_hub = hub
-            best_walk = walk_m
-    return best_hub, best_walk
+    first, _ = find_top_two_hubs(lat, lon)
+    return first
 
 
 def _next_representative_monday() -> str:
@@ -118,24 +116,40 @@ class Enricher:
                     break
 
             if data.lat is not None and data.lon is not None:
-                # 3. Best hub + real walking time via TfL walking leg (fallback to street-adjusted haversine)
-                hub, est_walk = find_best_hub(data.lat, data.lon)
-                data.nearest_hub_name = hub.name
-                data.nearest_hub_badge = hub.area_badge
-                data.nearest_hub_lines = list(hub.lines)
-                data.nearest_hub_quality = hub.hub_quality
-                real_walk = await self._tfl_walk_minutes(client, data.lat, data.lon, hub.lat, hub.lon)
-                data.walk_to_hub_minutes = real_walk if real_walk is not None else est_walk
+                # 3. Closest two hubs + real TfL walking times + live commutes + OSM check concurrently
+                (hub1, est_walk1), (hub2, est_walk2) = find_top_two_hubs(data.lat, data.lon)
 
-                # 4. Live TfL commutes to all 4 destinations + OSM noise & gym check concurrently
+                walk1_task = self._tfl_walk_minutes(client, data.lat, data.lon, hub1.lat, hub1.lon)
+                walk2_task = self._tfl_walk_minutes(client, data.lat, data.lon, hub2.lat, hub2.lon)
                 tfl_tasks = [
                     self._tfl_journey(client, data.lat, data.lon, name, dlat, dlon, dep_time)
                     for name, (dlat, dlon, dep_time) in DESTINATIONS.items()
                 ]
                 osm_task = self._osm_noise_and_gym_check(client, data.lat, data.lon)
-                results = await asyncio.gather(*tfl_tasks, osm_task, return_exceptions=True)
+                results = await asyncio.gather(
+                    walk1_task, walk2_task, *tfl_tasks, osm_task, return_exceptions=True
+                )
 
-                for name, res in zip(DESTINATIONS.keys(), results[:-1]):
+                w1 = results[0] if isinstance(results[0], (int, float)) else est_walk1
+                w2 = results[1] if isinstance(results[1], (int, float)) else est_walk2
+
+                # Order the two closest stations strictly by real walking time
+                pair = sorted([(hub1, float(w1)), (hub2, float(w2))], key=lambda x: x[1])
+                (primary_hub, primary_walk), (sec_hub, sec_walk) = pair[0], pair[1]
+
+                data.nearest_hub_name = primary_hub.name
+                data.nearest_hub_badge = primary_hub.area_badge
+                data.nearest_hub_lines = list(primary_hub.lines)
+                data.nearest_hub_quality = primary_hub.hub_quality
+                data.walk_to_hub_minutes = primary_walk
+
+                data.second_hub_name = sec_hub.name
+                data.second_hub_lines = list(sec_hub.lines)
+                data.second_hub_quality = sec_hub.hub_quality
+                data.walk_to_second_hub_minutes = sec_walk
+
+                dest_results = results[2:-1]
+                for name, res in zip(DESTINATIONS.keys(), dest_results):
                     if isinstance(res, CommuteInfo):
                         data.commutes[name] = res
 
