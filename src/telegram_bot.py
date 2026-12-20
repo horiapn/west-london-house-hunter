@@ -176,17 +176,21 @@ class HouseHunterBot:
             logger.warning("TELEGRAM_CHAT_ID not set — cannot send alert.")
             return
 
-        # Always guarantee the floorplan goes first, followed by Gemini Vision's top curated room photos
+        # Always guarantee the floorplan goes first, followed by Gemini Vision's curated room photos
+        # (up to 14: floorplan + lounge + kitchen + all bedrooms + all bathrooms + garden).
+        # If Vision curated photos exist, don't pad past them with uncurated filler; fall back only if empty.
         media_urls: List[str] = []
-        source_pool = (
-            item.listing.floorplan_urls[:1] + item.vision.selected_photo_urls + item.listing.photo_urls
-            if item.vision.selected_photo_urls
-            else item.listing.floorplan_urls[:1] + item.listing.photo_urls
-        )
+        if item.vision.selected_photo_urls:
+            source_pool = item.listing.floorplan_urls[:1] + item.vision.selected_photo_urls
+            cap = 14
+        else:
+            source_pool = item.listing.floorplan_urls[:1] + item.listing.photo_urls
+            cap = 10
+
         for u in source_pool:
             if u not in media_urls:
                 media_urls.append(u)
-            if len(media_urls) >= 8:
+            if len(media_urls) >= cap:
                 break
 
         if len(media_urls) == 1:
@@ -195,13 +199,19 @@ class HouseHunterBot:
             except Exception as exc:
                 logger.debug("Single photo send failed (non-fatal): %s", exc)
         elif len(media_urls) >= 2:
-            try:
-                await self.app.bot.send_media_group(
-                    chat_id=target_chat,
-                    media=[InputMediaPhoto(media=u) for u in media_urls],
-                )
-            except Exception as exc:
-                logger.debug("Media group send failed (non-fatal): %s", exc)
+            # Telegram albums accept up to 10 photos per message — split cleanly if 11–14 curated rooms
+            for i in range(0, len(media_urls), 10):
+                chunk = media_urls[i : i + 10]
+                try:
+                    if len(chunk) == 1:
+                        await self.app.bot.send_photo(chat_id=target_chat, photo=chunk[0])
+                    else:
+                        await self.app.bot.send_media_group(
+                            chat_id=target_chat,
+                            media=[InputMediaPhoto(media=u) for u in chunk],
+                        )
+                except Exception as exc:
+                    logger.debug("Media group chunk %d failed (non-fatal): %s", i // 10, exc)
 
         votes = self.storage.get_votes(item.fingerprint)
         msg_html = format_alert_html(item, votes=votes)

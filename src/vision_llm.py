@@ -41,7 +41,7 @@ Evaluate strictly against these criteria and return ONLY a valid JSON object mat
   "ask_agent_questions": [string, ...] (2-3 sharp practical questions based on what's missing or ambiguous, e.g. missing dryer photo, confirm HMO licence, unclear ensuite — do not nitpick a normal smaller bedroom),
   "red_flags": [string, ...],
   "evidence_notes": [string, ...] (short bullets citing what you actually saw in photos/floorplan),
-  "selected_photo_indices": [integer, ...] (pick up to 8 BEST photo indices from the [Photo N] labels for our Telegram preview album in this priority order: 1. Floorplan, 2. Living room, 3. Kitchen, 4. Ensuite bedroom & bathroom / main bathrooms, 5. Representative bedrooms, 6. Garden or outdoor space if present. Skip duplicate angles, hallways, street/park filler, Tube station signs, and decorative close-ups)
+  "selected_photo_indices": [integer, ...] (pick 1 best photo of EVERY essential room — up to 14 indices total from the [Photo N] labels — in this exact order: 1. Floorplan(s), 2. Living room / lounge, 3. Kitchen, 4. EVERY distinct bedroom shown (all 4-5 bedrooms, 1 clear photo each), 5. EVERY distinct bathroom & ensuite shown (1 clear photo each), 6. Garden / patio / balcony if present. Skip duplicate angles of the same room, hallways, street/park filler, Tube signs, and decorative close-ups)
 }
 """
 
@@ -240,7 +240,7 @@ class VisionReviewer:
                 if 0 <= idx < len(attached_urls) and idx not in seen_idx:
                     seen_idx.add(idx)
                     selected_urls.append(attached_urls[idx])
-                if len(selected_urls) >= 8:
+                if len(selected_urls) >= 14:
                     break
 
         return VisionAssessment(
