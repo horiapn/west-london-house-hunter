@@ -176,12 +176,10 @@ class HouseHunterBot:
             logger.warning("TELEGRAM_CHAT_ID not set — cannot send alert.")
             return
 
-        # Send a single neat 8-photo preview album curated by Gemini Vision
-        # (priority: floorplan, living room, kitchen, ensuite/bathrooms, bedrooms, garden),
-        # falling back cleanly to floorplan + first listing photos if uncurated.
+        # Always guarantee the floorplan goes first, followed by Gemini Vision's top curated room photos
         media_urls: List[str] = []
         source_pool = (
-            item.vision.selected_photo_urls + item.listing.floorplan_urls[:1] + item.listing.photo_urls
+            item.listing.floorplan_urls[:1] + item.vision.selected_photo_urls + item.listing.photo_urls
             if item.vision.selected_photo_urls
             else item.listing.floorplan_urls[:1] + item.listing.photo_urls
         )

@@ -19,27 +19,45 @@ class StationHub:
     area_badge: str     # Human-readable hub badge for Telegram card (not a penalty!)
 
 
-# Major West London Tube / Overground hubs in the target corridor
+# Major West London Tube / Overground / Elizabeth line stations across the target corridor.
+# Your 4 primary hubs (Shepherd's Bush, Hammersmith, West Brompton, Ealing Broadway) + Earl's Court get 1.00;
+# other good corridor stations get 0.84-0.96 so close walks there still report accurately & score well.
 TARGET_HUBS: Tuple[StationHub, ...] = (
+    # Core 4 goated hubs + Earl's Court
     StationHub("Shepherd's Bush", 51.5046, -0.2187, ("Central", "Mildmay Overground"), 1.00, "Shepherd's Bush"),
     StationHub("Hammersmith", 51.4926, -0.2239, ("District", "Piccadilly", "H&C", "Circle"), 1.00, "Hammersmith"),
-    StationHub("West Brompton", 51.4872, -0.1955, ("District", "Mildmay Overground"), 0.98, "West Brompton"),
-    StationHub("Earl's Court", 51.4920, -0.1934, ("District", "Piccadilly"), 1.00, "Earl's Court"),
+    StationHub("West Brompton", 51.4872, -0.1955, ("District", "Mildmay Overground"), 1.00, "West Brompton"),
     StationHub("Ealing Broadway", 51.5152, -0.3017, ("Elizabeth", "Central", "District", "GWR"), 1.00, "Ealing Broadway"),
+    StationHub("Earl's Court", 51.4920, -0.1934, ("District", "Piccadilly"), 1.00, "Earl's Court"),
+    # Strong adjacent multi-line / Imperial-adjacent hubs
+    StationHub("South Kensington", 51.4941, -0.1738, ("District", "Circle", "Piccadilly"), 0.98, "South Kensington"),
+    StationHub("Gloucester Road", 51.4945, -0.1829, ("District", "Circle", "Piccadilly"), 0.96, "Gloucester Road"),
     StationHub("Barons Court", 51.4905, -0.2139, ("District", "Piccadilly"), 0.94, "Barons Court / Hammersmith"),
-    StationHub("West Kensington", 51.4907, -0.2065, ("District",), 0.90, "West Kensington"),
-    StationHub("Ravenscourt Park", 51.4942, -0.2359, ("District",), 0.90, "Ravenscourt Park"),
-    StationHub("Stamford Brook", 51.4950, -0.2459, ("District",), 0.88, "Stamford Brook / Chiswick"),
     StationHub("Turnham Green", 51.4951, -0.2547, ("District", "Piccadilly"), 0.94, "Turnham Green / Chiswick"),
     StationHub("Gunnersbury", 51.4915, -0.2754, ("District", "Mildmay Overground"), 0.92, "Gunnersbury / Chiswick"),
-    StationHub("Chiswick Park", 51.4946, -0.2678, ("District",), 0.88, "Chiswick Park"),
-    StationHub("Goldhawk Road", 51.5018, -0.2267, ("H&C", "Circle"), 0.88, "Shepherd's Bush / Brackenbury"),
-    StationHub("Shepherd's Bush Market", 51.5058, -0.2265, ("H&C", "Circle"), 0.88, "Shepherd's Bush"),
-    StationHub("Fulham Broadway", 51.4804, -0.1950, ("District",), 0.90, "Fulham / West Brompton"),
     StationHub("Acton Town", 51.5028, -0.2801, ("District", "Piccadilly"), 0.92, "Acton / Ealing"),
     StationHub("Ealing Common", 51.5101, -0.2882, ("District", "Piccadilly"), 0.92, "Ealing Common"),
-    StationHub("Kensington (Olympia)", 51.4983, -0.2106, ("Mildmay Overground", "District"), 0.88, "Olympia / Brook Green"),
     StationHub("Holland Park", 51.5072, -0.2056, ("Central",), 0.92, "Holland Park / Shepherd's Bush"),
+    StationHub("White City", 51.5120, -0.2240, ("Central",), 0.90, "White City / Shepherd's Bush"),
+    StationHub("Wood Lane", 51.5097, -0.2244, ("H&C", "Circle"), 0.88, "White City / Shepherd's Bush"),
+    StationHub("Acton Main Line", 51.5170, -0.2676, ("Elizabeth",), 0.90, "Acton / Ealing"),
+    # Solid corridor stations inside the 1-mile search circles
+    StationHub("West Kensington", 51.4907, -0.2065, ("District",), 0.88, "West Kensington"),
+    StationHub("Ravenscourt Park", 51.4942, -0.2359, ("District",), 0.88, "Ravenscourt Park"),
+    StationHub("Fulham Broadway", 51.4804, -0.1950, ("District",), 0.88, "Fulham / West Brompton"),
+    StationHub("Parsons Green", 51.4753, -0.2011, ("District",), 0.88, "Parsons Green / Fulham"),
+    StationHub("Stamford Brook", 51.4950, -0.2459, ("District",), 0.86, "Stamford Brook / Chiswick"),
+    StationHub("Chiswick Park", 51.4946, -0.2678, ("District",), 0.86, "Chiswick Park"),
+    StationHub("Goldhawk Road", 51.5018, -0.2267, ("H&C", "Circle"), 0.86, "Shepherd's Bush / Brackenbury"),
+    StationHub("Shepherd's Bush Market", 51.5058, -0.2265, ("H&C", "Circle"), 0.86, "Shepherd's Bush"),
+    StationHub("Kensington (Olympia)", 51.4983, -0.2106, ("Mildmay Overground", "District"), 0.86, "Olympia / Brook Green"),
+    StationHub("Putney Bridge", 51.4682, -0.2089, ("District",), 0.84, "Putney Bridge / Fulham"),
+    StationHub("Latimer Road", 51.5136, -0.2174, ("H&C", "Circle"), 0.84, "North Kensington / W10"),
+    StationHub("East Acton", 51.5168, -0.2474, ("Central",), 0.84, "East Acton"),
+    StationHub("South Ealing", 51.5011, -0.3072, ("Piccadilly",), 0.84, "South Ealing"),
+    StationHub("Northfields", 51.4995, -0.3142, ("Piccadilly",), 0.84, "Northfields / Ealing"),
+    StationHub("West Ealing", 51.5137, -0.3204, ("Elizabeth",), 0.86, "West Ealing"),
+    StationHub("Kew Gardens", 51.4771, -0.2850, ("District", "Mildmay Overground"), 0.86, "Kew Gardens / Chiswick"),
 )
 
 # Verified coordinates (via postcodes.io) for live TfL journey planner (info-only, not scored)

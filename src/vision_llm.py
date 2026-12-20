@@ -230,11 +230,16 @@ class VisionReviewer:
         if attached_urls:
             raw_indices = d.get("selected_photo_indices") or []
             seen_idx = set()
-            for idx in raw_indices:
-                if isinstance(idx, int) and not isinstance(idx, bool) and 0 <= idx < len(attached_urls):
-                    if idx not in seen_idx:
-                        seen_idx.add(idx)
-                        selected_urls.append(attached_urls[idx])
+            for raw_idx in raw_indices:
+                if isinstance(raw_idx, bool):
+                    continue
+                try:
+                    idx = int(raw_idx)
+                except (TypeError, ValueError):
+                    continue
+                if 0 <= idx < len(attached_urls) and idx not in seen_idx:
+                    seen_idx.add(idx)
+                    selected_urls.append(attached_urls[idx])
                 if len(selected_urls) >= 8:
                     break
 

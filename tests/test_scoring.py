@@ -260,7 +260,7 @@ def test_vision_selected_photo_indices_resolution():
     rev = VisionReviewer(_settings())
     urls = [f"https://cdn.example.com/p{i}.jpg" for i in range(10)]
     va = rev._parse_json(
-        {"selected_photo_indices": [0, 4, 2, 4, 99, -1, True, 7, 8]},
+        {"selected_photo_indices": ["0", 4, "2", 4, 99, -1, True, "bad", 7, 8]},
         model_used="test",
         attached_urls=urls,
     )
