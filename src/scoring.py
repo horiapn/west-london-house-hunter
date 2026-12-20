@@ -348,10 +348,10 @@ def score_listing(
 
     if vision.has_true_living_room is False:
         penalties -= 10.0
-        penalty_reasons.append("No true separate living room / converted lounge (-10)")
+        penalty_reasons.append("No real communal lounge / converted lounge (-10)")
         summary_flags.append("❌ No lounge")
     elif vision.has_true_living_room is True:
-        summary_flags.append("✅ Separate lounge")
+        summary_flags.append("✅ Real lounge")
 
     if vision.has_box_room:
         penalties -= 10.0
@@ -433,7 +433,7 @@ def score_listing(
         # Combine effective category+penalty impact cleanly when sorting
         if "No ensuite" in pr:
             mag += (18.0 - specs_and_appliances_pts)
-        elif "No true separate living room" in pr:
+        elif "No real communal lounge" in pr:
             mag += (18.0 - light_and_living_pts)
         elif "Loud main road" in pr:
             mag += (8.0 - street_pts)
